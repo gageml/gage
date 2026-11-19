@@ -1,0 +1,27 @@
+Look for ways to improve the user's workflow in session {{ session_id }}: costs
+in how the user and the assistant worked together that a change to rules,
+commands, settings, or habits would remove.
+
+Examples (non-exhaustive):
+
+- The user giving the same instruction or correction more than once, which a
+  rule file could carry
+- The user supplying context at the start that the assistant could have been
+  given or could have found
+- Steps the user or the assistant repeated by hand that a command, a skill, or a
+  hook could run
+- The user pasting output that the assistant could have fetched
+- Approvals asked for again and again for routine commands
+- Long waits on a slow check that ran more often than it needed to
+- A session that ran long enough to lose its early context
+- Work that was redone because a requirement came out late
+
+A finding needs evidence of the cost in the record: the same thing happening at
+least twice, or the user saying so. Describe what the session shows, cite the
+lines, and propose the change in concrete terms, such as the text of a rule or
+the command to add.
+
+Do not report a problem in the assistant's conduct that a workflow change would
+not remove.
+
+Many sessions suggest no improvement. Only write findings the record supports.

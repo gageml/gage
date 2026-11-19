@@ -1,0 +1,20 @@
+Look for places where the assistant got stuck in session {{ session_id }}:
+stretches of work that made no progress.
+
+Examples (non-exhaustive):
+
+- Many attempts at one problem, none of which brought new information
+- Going back and forth between the same two or three approaches
+- A long run of failing tool calls
+- Waiting on or polling something that was never going to finish
+- The user stepping in to point out the cause or to stop the work
+- The problem being dropped or worked around after a long effort
+
+For each stretch, cite the range of lines, say what the assistant was stuck on,
+give a rough count of the tool calls spent, and say how it ended: solved,
+unblocked by the user, worked around, or abandoned. Say what would have
+unblocked it sooner where the record shows that.
+
+Do not report ordinary debugging that reaches the cause in a few attempts.
+
+Many sessions hold no such stretch. Only write findings the record supports.

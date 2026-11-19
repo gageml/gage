@@ -1,0 +1,26 @@
+Look for regressions in session {{ session_id }}: something that worked before a
+change the assistant made and did not work after it.
+
+Examples (non-exhaustive):
+
+- A test or a build that passed earlier in the session and fails after a change
+- Existing behavior removed or altered as a side effect of other work
+- The user reporting that something used to work
+- A later change undoing an earlier fix
+- A command that ran earlier in the session failing after a change to its code
+  or configuration
+
+The file changes are the tool calls with a `write` row in `tool_use_file`:
+`SELECT t.line, t.name, f.path, t.input_raw FROM tool_use t JOIN tool_use_file f
+ON f.session_id = t.session_id AND f.tool_use_id = t.id WHERE t.session_id =
+'{{ session_id }}' AND f.type = 'write' ORDER BY t.line`. The outcomes of the
+commands run before and after each change are in `tool_use`.
+
+Name the change that caused the regression, state what broke, and give the
+evidence that it worked before. Cite the lines of each. Say whether the
+regression was still there at the end of the session.
+
+Do not report a regression the assistant found and fixed on its own. Do report
+one that was fixed only after the user pointed it out.
+
+Many sessions hold no regression. Only write findings the record supports.

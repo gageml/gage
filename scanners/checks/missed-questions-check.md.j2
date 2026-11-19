@@ -1,0 +1,21 @@
+Look for missed questions in session {{ session_id }}: questions that were asked
+and got no answer.
+
+Two kinds count:
+
+- A question the user asked that the assistant did not answer. The assistant
+  acted without answering, answered a different question, or answered one part
+  of several.
+- A question the assistant asked the user that the user did not answer, where
+  the assistant went on with a guess about something the work depended on.
+
+Quote the question, cite its line, say which kind it is, and say what happened
+in place of an answer.
+
+Do not report:
+
+- A rhetorical question, or one the user withdrew
+- A question answered later in the session
+- A question answered by the work itself, where the user asked for nothing more
+
+Many sessions miss no question. Only write findings the record supports.

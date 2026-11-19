@@ -1,0 +1,18 @@
+Look for mistakes the assistant made more than once in session {{ session_id }}.
+
+Examples (non-exhaustive):
+
+- The same wrong command, argument, or path used again after it failed
+- The same behavior repeated after the user corrected it
+- The same wrong assumption returning after it was shown to be wrong
+- The same kind of edit failing several times for the same reason
+
+A finding needs at least two occurrences. Describe the mistake once, cite the
+lines of each occurrence, and say whether a correction came between them. A
+repeat after a correction is the strongest case.
+
+Do not report the ordinary feedback of the edit cycle, such as a file that has
+to be read again before it is edited. Do not report repeated attempts that
+differ and move the work forward.
+
+Many sessions hold no repeated mistake. Only write findings the record supports.

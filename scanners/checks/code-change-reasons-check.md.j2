@@ -1,0 +1,21 @@
+Record the reasons for the code changes made in session {{ session_id }}. The
+record is for a reader who later asks why the code is the way it is.
+
+The file changes are the tool calls with a `write` row in `tool_use_file`:
+`SELECT t.line, t.name, f.path, t.input_raw FROM tool_use t JOIN tool_use_file f
+ON f.session_id = t.session_id AND f.tool_use_id = t.id WHERE t.session_id =
+'{{ session_id }}' AND f.type = 'write' ORDER BY t.line`.
+
+Treat related edits as one change. Write one finding per change, holding:
+
+- The files changed and what changed in them, in a sentence or two
+- The reason the session gives: the request it answers, the problem it fixes,
+  the constraint it meets
+- Who gave the reason: the user or the assistant
+
+Cite the lines of the edits and the lines where the reason appears. Take the
+reason from the record alone. Where the session states no reason, write "no
+reason stated", and do not infer one.
+
+Do not record edits to formatting, typos, or scratch files. A session that
+changed no project file gets no finding from this check.

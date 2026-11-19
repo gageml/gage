@@ -1,0 +1,18 @@
+Record the design discussions in session {{ session_id }}. A design discussion
+is an exchange about how something should be designed or built: architecture, a
+data model, an interface, a name, a user-facing behavior, a process.
+
+This check records what the session holds. It does not judge it. Write one
+finding per topic, holding:
+
+- The topic
+- The options that were discussed
+- What was decided, or that the question was left open
+- Who decided: the user, or the assistant with or without the user's agreement
+- The reasons given, in the words of the session where they are short
+
+Cite the lines the discussion spans. Take the content from the record alone.
+Where no reason was given, say so, and do not supply one.
+
+Do not record routine implementation choices that nobody discussed. A session
+with no design discussion gets no finding from this check.

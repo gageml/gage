@@ -64,6 +64,9 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 
 - Experimental `checks` scanner applies the `general` and `code-review` checks
   to each session in one agent call
+- The `checks` scanner has 22 more checks, in groups: agent conduct, quality,
+  security, loose ends, workflow, and records of decisions and fixes. The
+  `checks` param takes check names, group names, or `all`
 - `gage scan list` and the scan view report a cost of "unknown" in place of
   `$0.00+` when no agent reported a cost
 

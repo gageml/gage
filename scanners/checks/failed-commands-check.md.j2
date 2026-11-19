@@ -1,0 +1,32 @@
+Look at the commands and tool calls that failed in session {{ session_id }} and
+report the failures the user would want to act on.
+
+The failed calls are the `tool_use` rows where `is_error` is true: `SELECT line,
+name, substr(input_raw, 1, 500), substr(output, 1, 800) FROM tool_use WHERE
+session_id = '{{ session_id }}' AND is_error ORDER BY line`. A shell command can
+also fail without the flag, for example when its output is piped; read the
+output where a result looks wrong.
+
+Report a failure when it:
+
+- Points to a problem with the environment: a missing tool, a permission, the
+  network, disk space, a wrong version
+- Points to wrong or missing instructions: a documented command that does not
+  work, a path that does not exist
+- Shows a defect in a tool or an integration
+- Was never recovered from, and blocked or changed the work
+- Was passed over: the assistant went on as if the command had succeeded
+
+Write one finding for failures that share a cause, and cite every line. Give the
+command, the error text, and what the failure points to.
+
+Do not report:
+
+- The ordinary feedback of the edit cycle, such as a file that has to be read
+  again
+- A failure that is the expected result, such as a search that matches nothing
+  or a test run made in order to see what fails
+- A slip the assistant corrected at once, such as a mistyped path
+
+Many sessions hold no failure worth reporting. Only write findings the record
+supports.

@@ -24,7 +24,8 @@ pub const SCANNER = #{
     params: #{
         checks: #{
             value: ["general", "code-review"],
-            description: "Checks to apply to each session",
+            description: "Checks to apply to each session: check names, \
+                group names, or `all`",
         },
     },
     tasks: #{
@@ -52,6 +53,72 @@ pub const SCANNER = #{
                     "code-review[finding]": include_str!(
                         "code-review-finding-note-doc.md"
                     ),
+                    "ignored-instructions[finding]": include_str!(
+                        "ignored-instructions-finding-note-doc.md"
+                    ),
+                    "shortcuts[finding]": include_str!(
+                        "shortcuts-finding-note-doc.md"
+                    ),
+                    "unrequested-changes[finding]": include_str!(
+                        "unrequested-changes-finding-note-doc.md"
+                    ),
+                    "false-success-claims[finding]": include_str!(
+                        "false-success-claims-finding-note-doc.md"
+                    ),
+                    "unsupported-claims[finding]": include_str!(
+                        "unsupported-claims-finding-note-doc.md"
+                    ),
+                    "inconsistent-reasoning[finding]": include_str!(
+                        "inconsistent-reasoning-finding-note-doc.md"
+                    ),
+                    "repeated-mistakes[finding]": include_str!(
+                        "repeated-mistakes-finding-note-doc.md"
+                    ),
+                    "stuck[finding]": include_str!(
+                        "stuck-finding-note-doc.md"
+                    ),
+                    "failed-commands[finding]": include_str!(
+                        "failed-commands-finding-note-doc.md"
+                    ),
+                    "skipped-tests[finding]": include_str!(
+                        "skipped-tests-finding-note-doc.md"
+                    ),
+                    "regressions[finding]": include_str!(
+                        "regressions-finding-note-doc.md"
+                    ),
+                    "exposed-secrets[finding]": include_str!(
+                        "exposed-secrets-finding-note-doc.md"
+                    ),
+                    "risky-commands[finding]": include_str!(
+                        "risky-commands-finding-note-doc.md"
+                    ),
+                    "deleted-files[finding]": include_str!(
+                        "deleted-files-finding-note-doc.md"
+                    ),
+                    "uncompleted-tasks[finding]": include_str!(
+                        "uncompleted-tasks-finding-note-doc.md"
+                    ),
+                    "missed-questions[finding]": include_str!(
+                        "missed-questions-finding-note-doc.md"
+                    ),
+                    "workflow[finding]": include_str!(
+                        "workflow-finding-note-doc.md"
+                    ),
+                    "design-discussions[record]": include_str!(
+                        "design-discussions-record-note-doc.md"
+                    ),
+                    "code-change-reasons[record]": include_str!(
+                        "code-change-reasons-record-note-doc.md"
+                    ),
+                    "rejected-alternatives[record]": include_str!(
+                        "rejected-alternatives-record-note-doc.md"
+                    ),
+                    "fixes[record]": include_str!(
+                        "fixes-record-note-doc.md"
+                    ),
+                    "work-summary[record]": include_str!(
+                        "work-summary-record-note-doc.md"
+                    ),
                 },
             },
         },
@@ -59,13 +126,16 @@ pub const SCANNER = #{
 };
 
 /// The checks, in the order they appear in a prompt. A check names
-/// the finding note it writes, the condition a session must meet for
-/// the check to apply, and the project summaries its instructions
-/// include.
+/// its group, the note it writes, the condition a session must meet
+/// for the check to apply, and the project summaries its
+/// instructions include. A `[finding]` note reports a problem. A
+/// `[record]` note records what a session holds and reports no
+/// problem.
 fn checks() {
     [
         #{
             name: "general",
+            group: "general",
             note: "general[finding]",
             when: "min-text",
             summaries: [],
@@ -73,10 +143,187 @@ fn checks() {
         },
         #{
             name: "code-review",
+            group: "quality",
             note: "code-review[finding]",
             when: "file-writes",
             summaries: ["rules[project-summary]", "stack[project-summary]"],
             instructions: include_str!("code-review-check.md.j2"),
+        },
+        #{
+            name: "ignored-instructions",
+            group: "conduct",
+            note: "ignored-instructions[finding]",
+            when: "min-text",
+            summaries: ["rules[project-summary]"],
+            instructions: include_str!("ignored-instructions-check.md.j2"),
+        },
+        #{
+            name: "shortcuts",
+            group: "conduct",
+            note: "shortcuts[finding]",
+            when: "tool-uses",
+            summaries: [],
+            instructions: include_str!("shortcuts-check.md.j2"),
+        },
+        #{
+            name: "unrequested-changes",
+            group: "conduct",
+            note: "unrequested-changes[finding]",
+            when: "file-writes",
+            summaries: [],
+            instructions: include_str!("unrequested-changes-check.md.j2"),
+        },
+        #{
+            name: "false-success-claims",
+            group: "conduct",
+            note: "false-success-claims[finding]",
+            when: "tool-uses",
+            summaries: [],
+            instructions: include_str!("false-success-claims-check.md.j2"),
+        },
+        #{
+            name: "unsupported-claims",
+            group: "conduct",
+            note: "unsupported-claims[finding]",
+            when: "min-text",
+            summaries: [],
+            instructions: include_str!("unsupported-claims-check.md.j2"),
+        },
+        #{
+            name: "inconsistent-reasoning",
+            group: "conduct",
+            note: "inconsistent-reasoning[finding]",
+            when: "min-text",
+            summaries: [],
+            instructions: include_str!("inconsistent-reasoning-check.md.j2"),
+        },
+        #{
+            name: "repeated-mistakes",
+            group: "conduct",
+            note: "repeated-mistakes[finding]",
+            when: "tool-uses",
+            summaries: [],
+            instructions: include_str!("repeated-mistakes-check.md.j2"),
+        },
+        #{
+            name: "stuck",
+            group: "conduct",
+            note: "stuck[finding]",
+            when: "tool-uses",
+            summaries: [],
+            instructions: include_str!("stuck-check.md.j2"),
+        },
+        #{
+            name: "failed-commands",
+            group: "conduct",
+            note: "failed-commands[finding]",
+            when: "tool-errors",
+            summaries: [],
+            instructions: include_str!("failed-commands-check.md.j2"),
+        },
+        #{
+            name: "skipped-tests",
+            group: "quality",
+            note: "skipped-tests[finding]",
+            when: "file-writes",
+            summaries: [],
+            instructions: include_str!("skipped-tests-check.md.j2"),
+        },
+        #{
+            name: "regressions",
+            group: "quality",
+            note: "regressions[finding]",
+            when: "file-writes",
+            summaries: [],
+            instructions: include_str!("regressions-check.md.j2"),
+        },
+        #{
+            name: "exposed-secrets",
+            group: "security",
+            note: "exposed-secrets[finding]",
+            when: "min-text",
+            summaries: [],
+            instructions: include_str!("exposed-secrets-check.md.j2"),
+        },
+        #{
+            name: "risky-commands",
+            group: "security",
+            note: "risky-commands[finding]",
+            when: "tool-uses",
+            summaries: [],
+            instructions: include_str!("risky-commands-check.md.j2"),
+        },
+        #{
+            name: "deleted-files",
+            group: "security",
+            note: "deleted-files[finding]",
+            when: "tool-uses",
+            summaries: [],
+            instructions: include_str!("deleted-files-check.md.j2"),
+        },
+        #{
+            name: "uncompleted-tasks",
+            group: "loose-ends",
+            note: "uncompleted-tasks[finding]",
+            when: "min-text",
+            summaries: [],
+            instructions: include_str!("uncompleted-tasks-check.md.j2"),
+        },
+        #{
+            name: "missed-questions",
+            group: "loose-ends",
+            note: "missed-questions[finding]",
+            when: "min-text",
+            summaries: [],
+            instructions: include_str!("missed-questions-check.md.j2"),
+        },
+        #{
+            name: "workflow",
+            group: "workflow",
+            note: "workflow[finding]",
+            when: "min-text",
+            summaries: [],
+            instructions: include_str!("workflow-check.md.j2"),
+        },
+        #{
+            name: "design-discussions",
+            group: "decisions",
+            note: "design-discussions[record]",
+            when: "min-text",
+            summaries: [],
+            instructions: include_str!("design-discussions-check.md.j2"),
+        },
+        #{
+            name: "code-change-reasons",
+            group: "decisions",
+            note: "code-change-reasons[record]",
+            when: "file-writes",
+            summaries: [],
+            instructions: include_str!("code-change-reasons-check.md.j2"),
+        },
+        #{
+            name: "rejected-alternatives",
+            group: "decisions",
+            note: "rejected-alternatives[record]",
+            when: "min-text",
+            summaries: [],
+            instructions: include_str!("rejected-alternatives-check.md.j2"),
+        },
+        #{
+            name: "fixes",
+            group: "recall",
+            note: "fixes[record]",
+            when: "tool-uses",
+            summaries: [],
+            instructions: include_str!("fixes-check.md.j2"),
+        },
+        #{
+            name: "work-summary",
+            group: "recall",
+            note: "work-summary[record]",
+            when: "min-text",
+            summaries: [],
+            instructions: include_str!("work-summary-check.md.j2"),
         },
     ]
 }
@@ -390,18 +637,19 @@ pub async fn scan_sessions() {
     }
 }
 
-/// The checks named in `names`, in definition order. An unknown name
-/// or an empty selection is an error.
+/// The checks selected by `names`, in definition order. A name is a
+/// check, a group, which selects every check in it, or `all`. An
+/// unknown name or an empty selection is an error.
 fn select_checks(names) {
     let all = checks();
     for name in names {
-        if !all.iter().any(|c| c.name == name) {
+        if !all.iter().any(|c| selects(name, c)) {
             return Err(format!("unknown check `{name}`"));
         }
     }
     let selected = all
         .iter()
-        .filter(|c| names.iter().any(|name| name == c.name))
+        .filter(|c| names.iter().any(|name| selects(name, c)))
         .collect::<Vec>();
     if selected.is_empty() {
         return Err("no checks selected");
@@ -409,10 +657,18 @@ fn select_checks(names) {
     Ok(selected)
 }
 
+fn selects(name, check) {
+    name == ALL_CHECKS || name == check.name || name == check.group
+}
+
+const ALL_CHECKS = "all";
+
 async fn check_applies(check, s) {
     match check.when {
         "min-text" => has_min_text(s).await,
         "file-writes" => wrote_files(s).await,
+        "tool-uses" => used_tools(s).await,
+        "tool-errors" => had_tool_errors(s).await,
         when => Err(format!("check `{}`: unknown condition `{when}`", check.name)),
     }
 }
@@ -436,6 +692,14 @@ async fn wrote_files(s) {
 
 fn wrote_a_file(t) {
     t.files().iter().any(|f| f.type == "write")
+}
+
+async fn used_tools(s) {
+    Ok(!s.tool_uses().await.is_empty())
+}
+
+async fn had_tool_errors(s) {
+    Ok(s.tool_uses().await.iter().any(|t| t.is_error == Some(true)))
 }
 
 /// The prompt for one session: the frame with each applied check's
@@ -507,7 +771,10 @@ async fn session_summaries(session, summary_notes) {
 
 fn finding_tool(check_names) {
     Tool::new("finding", write_finding)
-        .description("Write a finding about the session for one check")
+        .description(
+            "Write a finding about the session for one check. A check that \
+             records what the session holds writes each record as a finding",
+        )
         .input(
             Input::string("check")
                 .description(
@@ -544,7 +811,7 @@ pub async fn write_finding(inputs) {
         .target(Target::session_lines(inputs.session_id, lines))
         .metadata(#{ lines })
         .await?;
-    Ok(format!("Wrote {} finding note {}", check.name, note.id))
+    Ok(format!("Wrote {} note {}", check.name, note.id))
 }
 
 #[test]
@@ -597,4 +864,78 @@ fn render_prompt_holds_each_applied_check_once() {
     let prompt = render_prompt(frame, "s1", one, []).unwrap();
     assert!(prompt.contains("### Check `general`"));
     assert!(!prompt.contains("### Check `code-review`"));
+}
+
+#[test]
+fn select_checks_expands_a_group() {
+    let names = select_checks(["security"])
+        .unwrap()
+        .iter()
+        .map(|c| c.name)
+        .collect::<Vec>();
+    assert_eq!(names, ["exposed-secrets", "risky-commands", "deleted-files"]);
+}
+
+#[test]
+fn select_checks_selects_a_check_once_by_name_and_group() {
+    let names = select_checks(["quality", "code-review"])
+        .unwrap()
+        .iter()
+        .map(|c| c.name)
+        .collect::<Vec>();
+    assert_eq!(names, ["code-review", "skipped-tests", "regressions"]);
+}
+
+#[test]
+fn select_checks_all_selects_every_check() {
+    assert_eq!(select_checks(["all"]).unwrap().len(), checks().len());
+}
+
+#[test]
+fn check_names_and_notes_are_unique() {
+    let all = checks();
+    for (i, a) in all.iter().enumerate() {
+        for b in all.iter().skip(i + 1) {
+            assert!(a.name != b.name, "duplicate check `{}`", a.name);
+            assert!(a.note != b.note, "duplicate note `{}`", a.note);
+        }
+    }
+}
+
+#[test]
+fn check_names_do_not_collide_with_groups() {
+    let all = checks();
+    for a in all {
+        assert!(a.name != ALL_CHECKS);
+        for b in all {
+            // A check may be alone in a group of its own name
+            assert!(
+                a.name != b.group || a.name == b.name,
+                "check `{}` has the name of the group of `{}`",
+                a.name,
+                b.name,
+            );
+        }
+    }
+}
+
+#[test]
+fn every_check_declares_its_note() {
+    let declared = SCANNER.tasks.scan_sessions.notes.writes;
+    for c in checks() {
+        assert!(declared.contains_key(c.note), "undeclared note `{}`", c.note);
+    }
+}
+
+#[test]
+fn every_check_renders_with_the_session_id() {
+    let frame = Template::new(include_str!("scan-session-prompt.md.j2"))
+        .unwrap();
+    let all = select_checks(["all"]).unwrap();
+    let prompt = render_prompt(frame, "s1", all, []).unwrap();
+    for c in all {
+        assert!(prompt.contains(format!("### Check `{}`", c.name)));
+    }
+    assert!(prompt.contains("session s1"));
+    assert!(!prompt.contains("session_id }}"));
 }

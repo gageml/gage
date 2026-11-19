@@ -1,9 +1,11 @@
 Write finding notes for session {{ session_id }}
 
 Review session {{ session_id }} against each check under **Checks** below. Each
-check describes one kind of issue to look for. The checks are independent:
-apply each one on its own terms, and follow a check's own guidance where it
-differs from another check's.
+check describes one kind of thing to look for. Most checks look for a kind of
+issue. Some record what the session holds, and say so. The checks are
+independent: apply each one on its own terms, and follow a check's own guidance
+where it differs from another check's. What one check leaves out, another may
+ask for.
 
 ## Reading the session
 
@@ -16,13 +18,15 @@ Read the session once and apply every check to what you read.
 
 ## Writing findings
 
-Write found issues using the `mcp__gage__finding` tool. Name the check each
-finding belongs to in `check`: {% for c in checks %}`{{ c.name }}`{% if not loop.last %}, {% endif %}{% endfor %}.
+Write what each check asks for using the `mcp__gage__finding` tool. A check
+that records what the session holds writes each record as a finding. Name the
+check each finding belongs to in `check`:
+{% for c in checks %}`{{ c.name }}`{% if not loop.last %}, {% endif %}{% endfor %}.
 Write the findings using a single request rather than one tool use per finding.
 This saves time and tokens.
 
-If you did not find issues for a check, do not use `mcp__gage__finding` to
-report "no issues found". Only use the tool to report found issues.
+If you found nothing for a check, do not use `mcp__gage__finding` to report
+"no issues found". Only use the tool to report what you found.
 
 In your reply, simply state for each check whether you wrote findings. Do not
 re-state the findings in your reply.
