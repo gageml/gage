@@ -54,6 +54,10 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 - The `query` tool's `gage_store` parameter reads the store at a path in place
   of the main store, as `GAGE_STORE` does for a command. With `stored_remote`,
   the remote is one of that store
+- The `undone` skill finds what recent sessions left undone: unanswered
+  questions, unlanded work, interrupted tasks, and deferred intents. It reads how
+  each session of the last few days ended, checks each item against the current
+  state of the work, and reports what is still open
 - `gage scan --stored-remote` scans fetched sessions and writes its dataset,
   notes, and issues to the store. These objects are withheld until the sessions
   are merged: `gage push` refuses them and `gage backup` leaves them out
