@@ -28,9 +28,21 @@ Without session arguments or selection options, the command adds an empty
 dataset. With them, the selected native sessions are added to the store and
 linked into the new dataset in a single step.
 
+With `--stored`, the selection is made among the sessions already in the store,
+and the selected sessions are linked into the new dataset. Nothing is read from
+a source. Session arguments are stored session IDs or unique ID prefixes, and
+the selection options apply to stored sessions as they do in
+[`gage scan --stored`](/commands/scan). `--stored` needs session arguments or a
+selection option, and it excludes `--native` and `--max-size`.
+
+```cli
+gage dataset add --stored --project gage --since 7d --tag recent
+```
+
 | Option                    | Description                                                  |
 | ------------------------- | ------------------------------------------------------------ |
 | `-N, --native <SOURCE>`       | Session source, as described in [`gage session`](/commands/session) |
+| `-S, --stored`            | Add sessions already in the store. No source is read.        |
 | `-p, --project <PROJECT>` | Limit sessions to a project path or name                     |
 | `--touches <DIR>`         | Limit sessions to those that touch a directory, as described in [`gage session add`](/commands/session#session-add) |
 | `--since <SINCE>`         | Select sessions active within a duration (e.g. `1h`, `30m`, `7d`) |
@@ -46,7 +58,7 @@ To add sessions to an existing dataset, use
 [`gage session add --dataset`](/commands/session#session-add). To add
 attachments, use
 [`gage attachment add --dataset`](/commands/attachment#attachment-add). To
-add sessions and attachments already in the store, use
+add sessions and attachments already in the store to an existing dataset, use
 [`gage dataset link`](#dataset-link).
 
 ## dataset refresh

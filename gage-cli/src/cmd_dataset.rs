@@ -12,7 +12,7 @@ use gage_query::ContextBuilder;
 use gage_session::SourceOptions;
 use gage_store::{
     ATTACHMENT_TYPE, AddStep, DATASET_TYPE, DatasetOrigin, DatasetSessionAddOutcome, DatasetStore,
-    SESSION_TYPE, SessionOutcome, SessionRecord, Store, StoreError, TagStore,
+    SESSION_TYPE, SessionOutcome, SessionRecord, SessionStore, Store, StoreError, TagStore,
 };
 use tabled::{
     Table,
@@ -30,7 +30,7 @@ use crate::error::CliError;
 use crate::human::{count, format_elapsed_ms};
 use crate::session_filter::{
     FILTER_ARG_NAMES, SessionFilterArgs, SessionSelect, SessionSelectError, native_session_lines,
-    preview_sessions, select_sessions,
+    preview_sessions, select_sessions, stored_session_lines,
 };
 use crate::size_limit::SizeLimitArgs;
 use crate::source::SOURCE_HELP;
@@ -42,7 +42,8 @@ pub enum DatasetCommand {
     ///
     /// Without session-selection options, adds an empty dataset. With
     /// options, adds a dataset populated with the selected native
-    /// sessions in a single step.
+    /// sessions in a single step. With --stored, the selection is made
+    /// among the sessions already in store.
     Add(DatasetAddArgs),
 
     /// Re-add each dataset session from its source
@@ -111,6 +112,13 @@ pub struct DatasetAddArgs {
     #[arg(short = 'N', long, value_name = "SOURCE", long_help = format!("Session source\n\n{SOURCE_HELP}"))]
     pub native: Option<String>,
 
+    /// Add stored sessions
+    ///
+    /// Selects among the sessions already in store. Nothing is read
+    /// from a source.
+    #[arg(short = 'S', long, conflicts_with_all = ["native", "max_size"])]
+    pub stored: bool,
+
     /// Sessions to add (ID or prefix)
     #[arg(value_name = "SESSION", conflicts_with_all = FILTER_ARG_NAMES)]
     pub sessions: Vec<String>,
@@ -132,6 +140,14 @@ pub struct DatasetAddArgs {
     /// Skip confirmation prompt
     #[arg(short, long)]
     pub yes: bool,
+}
+
+impl DatasetAddArgs {
+    /// True when sessions are selected, by ID or by a selection option.
+    /// A command that selects none adds an empty dataset.
+    fn selects(&self) -> bool {
+        !self.sessions.is_empty() || !self.filter.is_empty()
+    }
 }
 
 #[derive(Args)]
@@ -186,6 +202,11 @@ pub struct DatasetDeleteArgs {
 }
 
 pub async fn add(args: DatasetAddArgs) -> Result<(), CliError> {
+    if args.stored && !args.selects() {
+        return Err(CliError::message(
+            "gage dataset add: --stored needs a selection; give session IDs or a selection option",
+        ));
+    }
     let store = open_store("gage dataset add")?;
     dialog::run_async("Add dataset", || add_dialog(&args, &store)).await
 }
@@ -206,8 +227,18 @@ async fn add_dialog(args: &DatasetAddArgs, store: &Store) -> Result<DialogResult
     }
     // The selection is resolved before the dataset exists, so a bad
     // selection leaves no empty dataset behind
-    let selecting = !args.sessions.is_empty() || !args.filter.is_empty();
-    let selected = if selecting {
+    let selecting = args.selects();
+    let selected = if !selecting {
+        Vec::new()
+    } else if args.stored {
+        let selected = select_sessions(SessionSelect::Stored(store), &args.sessions, &args.filter)
+            .await
+            .map_err(SessionSelectError::into_dialog_error)?;
+        let lines = stored_session_lines(store, &selected)
+            .map_err(|e| DialogError::Failed(e.to_string()))?;
+        preview_sessions(&lines, IdKind::Gage, None)?;
+        selected
+    } else {
         let registry = crate::source::driver_registry();
         let (driver, spec) = crate::source::resolve_source(&registry, args.native.as_deref())
             .map_err(DialogError::Failed)?;
@@ -227,8 +258,6 @@ async fn add_dialog(args: &DatasetAddArgs, store: &Store) -> Result<DialogResult
             .map_err(|e| DialogError::Failed(format!("{e}")))?;
         preview_sessions(&lines, IdKind::Native, None)?;
         selected
-    } else {
-        Vec::new()
     };
     dialog::confirm(args.yes, true)?;
 
@@ -250,15 +279,25 @@ async fn add_dialog(args: &DatasetAddArgs, store: &Store) -> Result<DialogResult
     }
 
     let mut view = AddView::new();
-    add_native_to_dataset(
-        store,
-        &dataset_id,
-        args.native.as_deref(),
-        &selected,
-        Some(args.size.max_bytes().context("user config")?),
-        &mut |e| view.on(e),
-    )
-    .map_err(DialogError::Failed)?;
+    if args.stored {
+        let sessions = SessionStore::from(store);
+        let records = selected
+            .iter()
+            .map(|id| sessions.get(id))
+            .collect::<Result<Vec<SessionRecord>, _>>()
+            .map_err(|e| DialogError::Failed(e.to_string()))?;
+        link_stored(store, &dataset_id, &records, &mut |e| view.on(e))?;
+    } else {
+        add_native_to_dataset(
+            store,
+            &dataset_id,
+            args.native.as_deref(),
+            &selected,
+            Some(args.size.max_bytes().context("user config")?),
+            &mut |e| view.on(e),
+        )
+        .map_err(DialogError::Failed)?;
+    }
     let placed = view.finish()?;
     Ok(format!("Added dataset {shown} with {}", count(placed, "session")).into())
 }
@@ -1005,7 +1044,119 @@ fn open_store(command: &str) -> Result<Store, CliError> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use clap::Parser;
+
     use super::*;
+    use crate::{Cli, Command};
+
+    fn add_args(argv: &[&str]) -> Result<DatasetAddArgs, clap::Error> {
+        let cli = Cli::try_parse_from([&["gage", "dataset", "add"], argv].concat())?;
+        let Command::Dataset {
+            command: DatasetCommand::Add(args),
+        } = cli.command
+        else {
+            panic!("expected a dataset add");
+        };
+        Ok(args)
+    }
+
+    /// Write a one-message Claude session `id` under `claude_root` and
+    /// add it to `store`.
+    fn add_stored(store: &Store, claude_root: &Path, id: &str) -> SessionRecord {
+        let project_dir = claude_root.join("projects").join("-w-proj");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::write(
+            project_dir.join(format!("{id}.jsonl")),
+            concat!(
+                r#"{"type":"user","uuid":"u1","timestamp":"2025-01-01T00:00:00Z","message":{"role":"user","content":"hello"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let spec = format!("claude:{}", claude_root.display());
+        let drivers = crate::source::driver_registry();
+        let driver = drivers.resolve_source(&spec).unwrap().0;
+        let native_source = driver
+            .open_source(SourceOptions::new(&spec).cache_root(claude_root.join("cache")))
+            .unwrap();
+        let mut native = native_source.open_native(id).unwrap();
+        let sessions = SessionStore::from(store);
+        let outcome = sessions.add(driver.as_ref(), native.as_mut()).unwrap();
+        sessions.at_commit(&outcome.commit_sha).unwrap()
+    }
+
+    /// `--stored` selects among the sessions in the store, by ID or by
+    /// a selection option. It excludes `--native` and `--max-size`,
+    /// which apply to sessions read from a source.
+    #[test]
+    fn stored_parses_with_a_selection_and_excludes_the_source_options() {
+        let args = add_args(&["--stored", "abc", "def"]).unwrap();
+        assert!(args.stored && args.selects());
+        assert_eq!(args.sessions, ["abc", "def"]);
+        let args = add_args(&["-S", "--all"]).unwrap();
+        assert!(args.stored && args.selects());
+        assert!(!add_args(&["-S"]).unwrap().selects());
+        assert!(!add_args(&["abc"]).unwrap().stored);
+
+        for argv in [
+            vec!["--stored", "--native", "claude:/tmp/claude", "abc"],
+            vec!["--stored", "--max-size", "1GB", "abc"],
+        ] {
+            assert!(add_args(&argv).is_err(), "{argv:?}");
+        }
+    }
+
+    /// `--stored` without a selection is refused: it would add an
+    /// empty dataset, which the flag has no part in.
+    #[tokio::test]
+    async fn stored_without_a_selection_is_refused() {
+        let Err(CliError::Exit {
+            message: Some(message),
+            ..
+        }) = add(add_args(&["--stored", "-y"]).unwrap()).await
+        else {
+            panic!("a stored add with no selection ran");
+        };
+        assert!(message.contains("--stored needs a selection"), "{message}");
+    }
+
+    /// A stored add creates a dataset whose members are the selected
+    /// stored sessions and no others. Nothing is read from a source:
+    /// the session's native file is gone before the add.
+    #[tokio::test]
+    async fn a_stored_add_links_the_selected_stored_sessions_into_a_new_dataset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude_root = tmp.path().join("claude");
+        let path = tmp.path().join("store.git");
+        gage_store::init(&path).unwrap();
+        let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
+        let picked = add_stored(&store, &claude_root, "11111111-2222-3333-4444-555555555555");
+        add_stored(&store, &claude_root, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        fs::remove_dir_all(&claude_root).unwrap();
+
+        let args = add_args(&["--stored", &picked.id, "--tag", "picked", "-y"]).unwrap();
+        let Ok(_) = add_dialog(&args, &store).await else {
+            panic!("the dataset was not added");
+        };
+        let datasets = DatasetStore::from(&store);
+        let members = datasets
+            .sessions_list(&datasets.resolve_id("picked").unwrap())
+            .unwrap();
+        let native_ids: Vec<&str> = members.iter().map(|m| m.native_id.as_str()).collect();
+        assert_eq!(native_ids, ["11111111-2222-3333-4444-555555555555"]);
+
+        let all = add_args(&["--stored", "--all", "--tag", "all", "-y"]).unwrap();
+        let Ok(_) = add_dialog(&all, &store).await else {
+            panic!("the dataset was not added");
+        };
+        let members = datasets
+            .sessions_list(&datasets.resolve_id("all").unwrap())
+            .unwrap();
+        assert_eq!(members.len(), 2);
+    }
 
     /// The progress label is constant: the sessions pass too quickly
     /// for an id to be read.

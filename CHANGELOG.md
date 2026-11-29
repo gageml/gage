@@ -60,6 +60,9 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   over it
 - `gage status` marks a store that `GAGE_STORE` or a project config selected
 - `gage tag rename` gives a tag a new name
+- `gage dataset add -S, --stored` adds a dataset of sessions already in the
+  store, selected by ID or by the selection options. Nothing is read from a
+  source
 
 ### Other changes
 
