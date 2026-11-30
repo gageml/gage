@@ -240,13 +240,7 @@ fn scanner_table(rows: &[Row]) -> Table {
     let mut table =
         Table::from_iter(std::iter::once(header.to_vec()).chain(rows.iter().map(Row::cells)));
     table.with(Style::rounded());
-    if let Some(width) = s::stdout_width() {
-        table.with(
-            Width::wrap(width)
-                .keep_words(true)
-                .priority(Priority::max(true)),
-        );
-    }
+    s::truncate_to(&mut table, s::stdout_width(), s::IdAwarePriority::new(true));
     table.modify(Rows::first(), s::tty(Color::FG_BRIGHT_YELLOW));
     table
 }
