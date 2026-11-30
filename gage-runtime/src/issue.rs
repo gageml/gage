@@ -2,7 +2,7 @@
 //! scan directory, and `scan().issues()`: the scan's issues read back.
 //!
 //! The builder carries the name, title, description, the cited note
-//! ids, the initial status, and the optional replace key. Awaiting it
+//! ids, the initial status, and the optional key policy and key. Awaiting it
 //! checks each cited note against the scan's own notes and the
 //! store, writes the issue tree into the scan directory
 //! (`gage_store::IssueStore::write_to_dir`), and returns the [`Issue`]. The
@@ -13,17 +13,19 @@
 //! reached through the notes it cites. Bad input is `Error::Args`; a
 //! failure to reach the scan directory or the store is a VM error.
 //!
-//! `.key(key)` gives the issue an identity across scans, a string or
-//! a tuple encoded like a watermark key. When a live issue in the
-//! store carries the same key, the write is recorded as a replacement
-//! of it: apply writes the new state as that issue's next commit, and
-//! the scan links that commit. A second write under the same key in
-//! one scan replaces the first. `.once()` changes what the key does:
-//! when an issue under the key exists, written by this scan or live in
-//! the store in any status, nothing is written and the existing issue
-//! is returned. A closed issue counts, so a condition reported once
-//! and closed is not reported again. `.once()` without `.key()` is an
-//! `Args` error at the await.
+//! A plain write always creates an issue. `.replace()` and `.once()`
+//! give the issue a key, its identity across scans. Under
+//! `.replace()`, when a live issue in the store carries the same key,
+//! the write is recorded as a replacement of it: apply writes the new
+//! state as that issue's next commit, and the scan links that commit.
+//! A second write under the same key in one scan replaces the first.
+//! Under `.once()`, when an issue under the key exists, written by
+//! this scan or live in the store in any status, nothing is written
+//! and the existing issue is returned. A closed issue counts, so a
+//! condition reported once and closed is not reported again. The
+//! default key is the issue's name, which must then be a valid key.
+//! `.replace_keyed(key)` and `.once_keyed(key)` take the key from the
+//! scanner instead, a string or a tuple encoded `/`-joined.
 //!
 //! `scan().issues()` is an [`IssuesQuery`]; awaiting it reads the
 //! issues this scan has written through the scan-scoped `issue`
@@ -47,7 +49,7 @@ use rune::runtime::{Formatter, Protocol, Value, Vec as RuneVec, VmError};
 use rune::{Any, ContextError, Module};
 
 use crate::OUTPUT_SINK;
-use crate::key::encode_object_key;
+use crate::key::{KeyPolicy, encode_object_key};
 use crate::note::Note;
 use crate::scan::{Scan, ScanContext, current, run, sql_str, string_column};
 
@@ -62,8 +64,10 @@ pub(crate) fn types_module() -> Result<Module, ContextError> {
     m.ty::<IssueWrite>()?;
     m.function_meta(IssueWrite::evidence)?;
     m.function_meta(IssueWrite::pending)?;
-    m.function_meta(IssueWrite::key)?;
+    m.function_meta(IssueWrite::replace)?;
     m.function_meta(IssueWrite::once)?;
+    m.function_meta(IssueWrite::replace_keyed)?;
+    m.function_meta(IssueWrite::once_keyed)?;
     m.associated_function(&Protocol::INTO_FUTURE, |w: IssueWrite| async move {
         do_write_issue(w).await
     })?;
@@ -98,21 +102,13 @@ pub struct IssueWrite {
     evidence_error: Option<Error>,
     #[rune(skip)]
     status: IssueStatus,
-    /// The identity key as given; encoded at the await
+    /// What the write does with its key; `None` is a plain create
+    #[rune(skip)]
+    policy: Option<KeyPolicy>,
+    /// The key as given, encoded at the await; `None` under a policy
+    /// is the default key, the issue's name
     #[rune(skip)]
     key: Option<Value>,
-    /// What a write does when an issue under the key exists
-    #[rune(skip)]
-    policy: KeyPolicy,
-}
-
-/// The action when the key names an existing issue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyPolicy {
-    /// Record this write as the existing issue's next state
-    Replace,
-    /// Write nothing and return the existing issue
-    Once,
 }
 
 fn write_issue(name: &str, title: &str, description: &str) -> IssueWrite {
@@ -123,8 +119,8 @@ fn write_issue(name: &str, title: &str, description: &str) -> IssueWrite {
         evidence: Vec::new(),
         evidence_error: None,
         status: IssueStatus::Open,
+        policy: None,
         key: None,
-        policy: KeyPolicy::Replace,
     }
 }
 
@@ -152,22 +148,39 @@ impl IssueWrite {
         self
     }
 
-    /// Give the issue an identity across scans. A later write under
-    /// the same key replaces the live issue instead of writing a
-    /// second one. `key` is a string, or a tuple of strings and
-    /// integers rendered colon-joined, and is stored on the issue as
-    /// `key`.
+    /// Replace the live issue an earlier write left under the default
+    /// key, the issue's name: the write becomes that issue's next
+    /// commit. With no such issue the write creates one.
     #[rune::function(instance)]
-    fn key(mut self, key: Value) -> Self {
+    fn replace(mut self) -> Self {
+        self.policy = Some(KeyPolicy::Replace);
+        self.key = None;
+        self
+    }
+
+    /// Write only when no issue under the default key exists, in any
+    /// status, and return the existing issue otherwise.
+    #[rune::function(instance)]
+    fn once(mut self) -> Self {
+        self.policy = Some(KeyPolicy::Once);
+        self.key = None;
+        self
+    }
+
+    /// As `replace`, under `key` in place of the default key: a
+    /// string, or a tuple of strings and integers.
+    #[rune::function(instance)]
+    fn replace_keyed(mut self, key: Value) -> Self {
+        self.policy = Some(KeyPolicy::Replace);
         self.key = Some(key);
         self
     }
 
-    /// Write only when no issue under the key exists, in any status,
-    /// and return the existing issue otherwise. Requires `.key()`.
+    /// As `once`, under `key` in place of the default key.
     #[rune::function(instance)]
-    fn once(mut self) -> Self {
-        self.policy = KeyPolicy::Once;
+    fn once_keyed(mut self, key: Value) -> Self {
+        self.policy = Some(KeyPolicy::Once);
+        self.key = Some(key);
         self
     }
 }
@@ -295,7 +308,7 @@ pub(crate) type Written = Result<Result<Issue, Error>, VmError>;
 /// Write an issue on behalf of the `issue_write` Gage tool: the call's
 /// title, description, and cited notes under the name and status the
 /// scanner configured. The write is the one `write_issue(..).await`
-/// performs, with no replace key.
+/// performs, with no key.
 pub(crate) async fn write_issue_tool(
     name: String,
     title: String,
@@ -310,7 +323,7 @@ pub(crate) async fn write_issue_tool(
         evidence,
         status,
         key: None,
-        policy: KeyPolicy::Replace,
+        policy: None,
     })
     .await
 }
@@ -324,22 +337,22 @@ struct IssueSpec {
     description: String,
     evidence: Vec<String>,
     status: IssueStatus,
+    /// The key in storage form; `None` without a policy
     key: Option<String>,
-    policy: KeyPolicy,
+    policy: Option<KeyPolicy>,
 }
 
 async fn do_write_issue(w: IssueWrite) -> Written {
     if let Some(e) = w.evidence_error {
         return Ok(Err(e));
     }
-    if w.policy == KeyPolicy::Once && w.key.is_none() {
-        return Ok(Err(Error::Args(
-            "write_issue: once() requires key()".into(),
-        )));
-    }
-    let key = match w.key.as_ref().map(encode_object_key).transpose() {
-        Ok(key) => key,
-        Err(e) => return Ok(Err(e)),
+    let key = match (w.policy, &w.key) {
+        (None, _) => None,
+        (Some(_), Some(key)) => match encode_object_key(key) {
+            Ok(key) => Some(key),
+            Err(e) => return Ok(Err(e)),
+        },
+        (Some(_), None) => Some(w.name.clone()),
     };
     write_issue_spec(IssueSpec {
         name: w.name,
@@ -383,7 +396,7 @@ async fn write_issue_spec(w: IssueSpec) -> Written {
         Some(key) => prior_issue(&ctx, &issues, key)?,
         None => None,
     };
-    if w.policy == KeyPolicy::Once {
+    if w.policy == Some(KeyPolicy::Once) {
         match prev {
             Some(Prior::InDir(id)) => {
                 let dir = ctx.paths.issues_dir().join(&id);
@@ -439,6 +452,10 @@ async fn write_issue_spec(w: IssueSpec) -> Written {
     match written {
         Ok(()) => {}
         Err(StoreError::IssueInput(m)) => return Ok(Err(Error::Args(format!("write_issue: {m}")))),
+        // A name that is not a valid key needs a key of its own
+        Err(e @ StoreError::KeyName(_)) => {
+            return Ok(Err(Error::Args(format!("write_issue: {e}"))));
+        }
         Err(e) => return Err(VmError::panic(format!("write_issue: {e}"))),
     }
     tracing::debug!(id, name = w.name, author, key, "write_issue");
@@ -464,7 +481,7 @@ async fn write_issue_spec(w: IssueSpec) -> Written {
     }))
 }
 
-/// The issue a replace key names.
+/// The issue a key names.
 enum Prior {
     /// Written by this scan, in the scan directory, by id
     InDir(String),

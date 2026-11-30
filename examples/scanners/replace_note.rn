@@ -1,0 +1,39 @@
+use gage::{scan, write_note};
+
+pub const SCANNER = #{
+    name: "replace-note",
+    description: "Replace or keep a note that an earlier scan wrote",
+    tasks: #{ main: #{} },
+};
+
+pub async fn main() {
+    for s in scan().sessions().await {
+        // The default key is the name, the target, and the author:
+        // one "line-count" note per session from this task, replaced
+        // by each scan
+        write_note("line-count", s.line_count)
+            .target(s)
+            .replace()
+            .await?;
+
+        // Written by the first scan of the session and kept by every
+        // later one
+        write_note("first-line-count", s.line_count)
+            .target(s)
+            .once()
+            .await?;
+
+        // A key of the scanner's own, which stays the same when the
+        // scanner, the task, or the note is renamed
+        write_note("last-scan", scan().id)
+            .target(s)
+            .replace_keyed(("replace-note-example", "last-scan", s.id))
+            .await?;
+    }
+
+    // A note with no target, written once under a key of the
+    // scanner's own
+    write_note("first-scan", scan().id)
+        .once_keyed(("replace-note-example", "first-scan"))
+        .await?;
+}

@@ -8,6 +8,7 @@
 //! scan/**                      # the scan object's tree as it will be committed
 //! scan/dataset.link            # the scanned dataset's commit, written at create
 //! notes/<id>/**                # note trees the scan wrote
+//! note_keys/<sha1 of key>      # the id of the note the scan wrote under a key
 //! issues/<id>/**               # issue trees the scan wrote
 //! carried_notes                # carried note commits, one per line
 //! note_watermarks              # `<id> <key> <mark>` per watermark on a note the scan wrote
@@ -16,9 +17,14 @@
 //! The orchestrator writes the directory and the query layer reads
 //! it, so both take the paths from here.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+use sha1::{Digest, Sha1};
+
+use crate::object::FIRST_PARENT_FILE;
 
 pub const STATE_FILE: &str = "state";
 pub const PID_FILE: &str = "pid";
@@ -27,6 +33,7 @@ pub const APPLIED_FILE: &str = "applied";
 pub const OBJECT_DIR: &str = "scan";
 pub const NOTES_DIR: &str = "notes";
 pub const ISSUES_DIR: &str = "issues";
+pub const NOTE_KEYS_DIR: &str = "note_keys";
 pub const CARRIED_NOTES_FILE: &str = "carried_notes";
 pub const NOTE_WATERMARKS_FILE: &str = "note_watermarks";
 /// Under the object tree
@@ -69,6 +76,16 @@ impl ScanDirLayout {
         self.root.join(ISSUES_DIR)
     }
 
+    /// The file holding the id of the note this scan wrote under
+    /// `key`, so a second write under the key finds the first without
+    /// reading every note directory. The name is a digest because a
+    /// key is not a file name.
+    pub fn note_key_file(&self, key: &str) -> PathBuf {
+        let digest = Sha1::digest(key.as_bytes());
+        let name: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        self.root.join(NOTE_KEYS_DIR).join(name)
+    }
+
     pub fn carried_notes(&self) -> PathBuf {
         self.root.join(CARRIED_NOTES_FILE)
     }
@@ -106,18 +123,47 @@ impl ScanDirLayout {
     }
 
     /// The carried note commits, one per line, in the order they were
-    /// carried; empty when none.
+    /// carried; empty when none. A commit that a note of this scan
+    /// replaces is left out: the scan holds that note as written, and
+    /// the carried commit is its stale version.
     pub fn carried_note_commits(&self) -> io::Result<Vec<String>> {
-        match fs::read_to_string(self.carried_notes()) {
-            Ok(text) => Ok(text
+        let carried: Vec<String> = match fs::read_to_string(self.carried_notes()) {
+            Ok(text) => text
                 .lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty())
                 .map(String::from)
-                .collect()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(e),
+                .collect(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        if carried.is_empty() {
+            return Ok(carried);
         }
+        let replaced = self.replaced_note_commits()?;
+        Ok(carried
+            .into_iter()
+            .filter(|sha| !replaced.contains(sha))
+            .collect())
+    }
+
+    /// The commits the scan's notes replace: the `first-parent` file
+    /// of each note directory that has one.
+    pub fn replaced_note_commits(&self) -> io::Result<HashSet<String>> {
+        let mut out = HashSet::new();
+        for dir in self.note_dirs()? {
+            match fs::read_to_string(dir.join(FIRST_PARENT_FILE)) {
+                Ok(text) => {
+                    let sha = text.trim();
+                    if !sha.is_empty() {
+                        out.insert(sha.to_string());
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
     }
 
     /// The dataset commit from `scan/dataset.link`, or `None` when the

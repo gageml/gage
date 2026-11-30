@@ -253,13 +253,15 @@ AND type = 'write' for the sessions that wrote it."#,
         topic: "notes",
         short: "the note, session_note, and note_doc tables",
         full: r#"note (id, name, target, author, value, text, metadata, created, modified, scan,
-work_id). value is the note's JSON text; text is the plain-text form alone and is
+work_id, key). value is the note's JSON text; text is the plain-text form alone and is
 null for a structured note. target names the object the note is on as
 <type>:<id>, null when the note is on none. A scanner writes session:<id>,
 session:<id>#<lines>, or attachment:<id>; the note_write tool writes the two
 session forms; gage note add --target writes any stored object, as in
 note:<id>, issue:<id>, scan:<id>, or dataset:<id>. scan is the scan the note was
-written during. A scanner task that wrote the note is its author, as
+written during. key is the identity under which a scanner's later write replaces
+or keeps the note, null for a note written without one; an equality on key is
+answered from the index. A scanner task that wrote the note is its author, as
 task:<scanner>:<task>. note_doc (scan_id, note_name, doc, scanner, task) is one
 row per note name a task of a scan declared, with the doc that says what notes of
 that name hold. The doc is the one in force when the scan ran. A note written

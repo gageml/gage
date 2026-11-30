@@ -1157,7 +1157,7 @@ pub(crate) fn apply_scan_dir(store: &Store, scan_dir: &ScanDir) -> Result<String
     let mut note_shas = Vec::new();
     let mut note_commits: HashMap<String, String> = HashMap::new();
     for dir in scan_dir.note_dirs()? {
-        let (id, sha) = notes.create_from_dir(&dir)?;
+        let (id, sha) = notes.apply_from_dir(&dir)?;
         note_shas.push(sha.clone());
         note_commits.insert(id, sha);
     }
@@ -4687,10 +4687,11 @@ mod tests {
         );
     }
 
-    /// `key(k)` stores an identity key. A later scan's write under
-    /// the same key is a new commit of the
-    /// live issue, with the write's whole state, and the scan links
-    /// that commit. A second write in one scan replaces the first.
+    /// `replace()` stores the issue's name as its key, and
+    /// `replace_keyed(k)` stores `k`. A later scan's write under the
+    /// same key is a new commit of the live issue, with the write's
+    /// whole state, and the scan links that commit. A second write in
+    /// one scan replaces the first.
     #[tokio::test]
     async fn issues_written_under_a_key_replace_the_live_issue() {
         use gage_store::{ChangeEvent, IssueStatus, IssueStore};
@@ -4713,16 +4714,16 @@ mod tests {
                 }
                 let note = note.unwrap();
                 let first = write_issue("hidden-thinking", "Hidden", "first")
-                    .key("hidden-thinking")
+                    .replace()
                     .evidence(note)
                     .await?;
                 let i = write_issue("hidden-thinking", "Hidden", "second")
-                    .key("hidden-thinking")
+                    .replace()
                     .evidence(note)
                     .await?;
                 println!("{} {} {:?} {}", i.id == first.id, i.status, i.key, i.evidence.len());
                 let k = write_issue("per-session", "Per session", "")
-                    .key(("per-session", 7))
+                    .replace_keyed(("per-session", 7))
                     .await?;
                 println!("{:?}", k.key);
                 Ok(())
@@ -5535,10 +5536,11 @@ mod tests {
         );
     }
 
-    /// `key(k).once()` writes once: a second scan finds the issue live
-    /// in the store, in any status, and returns it without a write;
-    /// a second write in one scan returns the first. `once()` without
-    /// a key is an `Args` error.
+    /// `once()` writes once under the issue's name: a second scan
+    /// finds the issue live in the store, in any status, and returns
+    /// it without a write; a second write in one scan returns the
+    /// first, and `once_keyed(k)` under the same key does too. A name
+    /// that is not a valid key is an `Args` error.
     #[tokio::test]
     async fn issues_written_under_a_keep_key_are_not_rewritten() {
         use gage_store::{IssueStatus, IssueStore};
@@ -5554,16 +5556,16 @@ mod tests {
 
             pub async fn main() {
                 let first = write_issue("retention", "Retention", "first")
-                    .key("retention")
                     .once()
                     .await?;
                 let again = write_issue("retention", "Retention", "second")
-                    .key("retention")
-                    .once()
+                    .once_keyed("retention")
                     .await?;
                 println!("{} {} {:?} {:?}", again.id == first.id, again.status, again.description, again.key);
-                match write_issue("retention", "Retention", "third").once().await {
-                    Err(gage::Error::Args(m)) => println!("args: {m}"),
+                match write_issue("Not A Key", "Retention", "third").once().await {
+                    Err(gage::Error::Args(m)) => {
+                        println!("args: {}", m.starts_with("write_issue: invalid key \"Not A Key\""))
+                    }
                     other => println!("unexpected: {other:?}"),
                 }
                 Ok(())
@@ -5606,7 +5608,7 @@ mod tests {
                     outputs(&events),
                     [
                         &Output::Println(expected.into()),
-                        &Output::Println("args: write_issue: once() requires key()".into()),
+                        &Output::Println("args: true".into()),
                     ]
                 );
                 outcome
@@ -5871,6 +5873,264 @@ mod tests {
             assert!(rest.starts_with("project path of "), "{line:?}");
             assert!(rest.contains("reading project registry"), "{line:?}");
         }
+    }
+
+    const REPLACE_NOTE_SCANNER: &str = r#"
+        use gage::{carry_forward_notes, scan, write_note};
+
+        pub const SCANNER = #{
+            name: "summary",
+            description: "Replace notes",
+            tasks: #{ main: #{} },
+        };
+
+        const KEY = ("summary", "main", 1);
+
+        pub async fn main() {
+            let carried = carry_forward_notes(KEY).await?;
+            println!("carried {carried}");
+            for s in scan().sessions().await {
+                let draft = write_note("summary", "draft").target(s).replace().await?;
+                let n = write_note("summary", format!("lines {}", s.line_count))
+                    .target(s)
+                    .carry_forward(KEY)
+                    .replace()
+                    .await?;
+                println!("{} {} {}", n.id == draft.id, n.value, n.key.is_some());
+                let k = write_note("keyed", s.line_count)
+                    .replace_keyed(("keyed", 7))
+                    .await?;
+                println!("{:?}", k.key);
+                write_note("summary", "plain").target(s).await?;
+            }
+            let held = scan().notes().name("summary").await?;
+            println!("held {}", held.len());
+            match write_note("summary", "x").replace_keyed("not a key").await {
+                Err(gage::Error::Args(m)) => {
+                    println!("args: {}", m.starts_with("write_note: invalid key \"not a key\""))
+                }
+                other => println!("unexpected: {other:?}"),
+            }
+            Ok(())
+        }
+    "#;
+
+    /// `replace()` writes a note under its default key. A later scan's
+    /// write under the key is the note's next commit: its first parent
+    /// is the note's prior commit and its next parent the target's
+    /// commit as the later scan reads it. The stale commit a carry
+    /// linked is not held by the scan that replaces it. A second write
+    /// in one scan replaces the first, a plain write is never matched,
+    /// and `replace_keyed(k)` stores `k`.
+    #[tokio::test]
+    async fn notes_written_with_replace_become_the_next_commit_of_the_note() {
+        let (tmp, store) = open_store();
+        let (dataset_id, dataset_sha_1, session_id) = seeded_dataset(tmp.path(), &store, ONE_LINE);
+        let (_dir, compiled) = compile_source(REPLACE_NOTE_SCANNER);
+        let compiled = compiled.unwrap();
+        let notes = NoteStore::from(&store);
+        let scans = ScanStore::from(&store);
+        let summary = |record: &gage_store::ScanRecord| {
+            record
+                .content
+                .notes
+                .iter()
+                .map(|sha| (sha.clone(), notes.at_commit(sha).unwrap()))
+                .find(|(_, n)| n.name == "summary" && n.key.is_some())
+                .expect("the scan wrote the keyed summary")
+        };
+
+        let (first, printed) = run_watermark_scan(&tmp, &store, &compiled, &dataset_sha_1).await;
+        assert_eq!(
+            printed,
+            [
+                "carried 0",
+                "true lines 1 true",
+                "Some(\"keyed/7\")",
+                "held 2",
+                "args: true"
+            ]
+        );
+        let first_record = scans.get(&first.id).unwrap();
+        assert_eq!(
+            first_record.content.notes.len(),
+            3,
+            "the second write replaced the first in the scan directory"
+        );
+        let (sha_1, note_1) = summary(&first_record);
+        assert_eq!(note_1.value, gage_store::NoteValue::Text("lines 1".into()));
+        assert_eq!(
+            note_1.key.as_deref(),
+            Some(
+                format!("[\"summary\",\"session:{session_id}\",\"task:local/summary:main\"]")
+                    .as_str()
+            ),
+            "the default key is the name, the target, and the author"
+        );
+        assert_eq!(store.read_header(&sha_1).unwrap().first_parent, None);
+
+        let dataset_sha_2 = grow_dataset(tmp.path(), &store, &dataset_id, THREE_LINES);
+        let member_sha_2 = DatasetStore::from(&store)
+            .sessions_at(&dataset_sha_2)
+            .unwrap()[0]
+            .commit_sha
+            .clone();
+        let (second, printed) = run_watermark_scan(&tmp, &store, &compiled, &dataset_sha_2).await;
+        assert_eq!(
+            printed,
+            [
+                "carried 1",
+                "true lines 3 true",
+                "Some(\"keyed/7\")",
+                "held 2",
+                "args: true"
+            ],
+            "the scan holds the replaced summary and its plain note, not the carried stale one"
+        );
+        let second_record = scans.get(&second.id).unwrap();
+        let (sha_2, note_2) = summary(&second_record);
+        assert_eq!(note_2.id, note_1.id, "the replacement is the same note");
+        assert_eq!(note_2.value, gage_store::NoteValue::Text("lines 3".into()));
+        assert_eq!(note_2.created_ms, note_1.created_ms);
+        assert_eq!(
+            store.read_commit(&sha_2).unwrap().parents,
+            [sha_1.clone(), member_sha_2],
+            "the prior note commit, then the target's commit"
+        );
+        assert!(
+            second_record.content.notes_carried.is_empty(),
+            "the carried commit of a note the scan replaced is dropped"
+        );
+        assert_eq!(notes.get(&note_1.id).unwrap().value, note_2.value);
+        assert_eq!(
+            notes.at_commit(&sha_1).unwrap().value,
+            gage_store::NoteValue::Text("lines 1".into()),
+            "the first scan still reads the version it wrote"
+        );
+        let key = note_1.key.as_deref().unwrap();
+        assert_eq!(notes.query().key(key).count().unwrap(), 1);
+        assert_eq!(notes.query().key("keyed/7").count().unwrap(), 1);
+        assert_eq!(
+            notes.query().name("summary").count().unwrap(),
+            3,
+            "one keyed summary and a plain one from each scan"
+        );
+    }
+
+    /// `once()` writes a note once under its default key: a second
+    /// write in one scan returns the first with the value it holds,
+    /// and a later scan finds the note in the store and writes
+    /// nothing.
+    #[tokio::test]
+    async fn notes_written_with_once_are_not_rewritten() {
+        const SCANNER: &str = r#"
+            use gage::{scan, write_note};
+
+            pub const SCANNER = #{
+                name: "once",
+                description: "Keep notes",
+                tasks: #{ main: #{} },
+            };
+
+            pub async fn main() {
+                for s in scan().sessions().await {
+                    let first = write_note("first-size", s.line_count).target(s).once().await?;
+                    let again = write_note("first-size", 0).target(s).once().await?;
+                    println!("{} {}", again.id == first.id, again.value);
+                    let keyed = write_note("first-size", "a").once_keyed("first").await?;
+                    let again = write_note("other", "b").once_keyed("first").await?;
+                    println!("{} {} {}", again.id == keyed.id, again.name, again.value);
+                }
+                Ok(())
+            }
+        "#;
+
+        let (tmp, store) = open_store();
+        let (dataset_id, dataset_sha_1, _) = seeded_dataset(tmp.path(), &store, ONE_LINE);
+        let (_dir, compiled) = compile_source(SCANNER);
+        let compiled = compiled.unwrap();
+        let expected = ["true 1", "true first-size a"];
+
+        let (first, printed) = run_watermark_scan(&tmp, &store, &compiled, &dataset_sha_1).await;
+        assert_eq!(printed, expected);
+        let scans = ScanStore::from(&store);
+        assert_eq!(scans.get(&first.id).unwrap().content.notes.len(), 2);
+
+        let dataset_sha_2 = grow_dataset(tmp.path(), &store, &dataset_id, THREE_LINES);
+        let (second, printed) = run_watermark_scan(&tmp, &store, &compiled, &dataset_sha_2).await;
+        assert_eq!(printed, expected, "the stored notes are returned");
+        let second_record = scans.get(&second.id).unwrap();
+        assert!(second_record.content.notes.is_empty());
+        assert!(second_record.content.notes_carried.is_empty());
+        assert_eq!(
+            NoteStore::from(&store)
+                .query()
+                .name("first-size")
+                .count()
+                .unwrap(),
+            2
+        );
+    }
+
+    /// A consumer's mark on a note says nothing of the note's next
+    /// commit: after a replacement in a scan the consumer did not run
+    /// in, the note is unseen again.
+    #[tokio::test]
+    async fn a_replaced_note_is_unseen_by_a_consumer_that_marked_its_prior_commit() {
+        const WRITER: &str = r#"
+            use gage::{scan, write_note};
+
+            pub const SCANNER = #{
+                name: "writer",
+                description: "Write a summary",
+                tasks: #{ main: #{} },
+            };
+
+            pub async fn main() {
+                for s in scan().sessions().await {
+                    write_note("summary", s.line_count).target(s).replace().await?;
+                }
+                Ok(())
+            }
+        "#;
+        const CONSUMER: &str = r#"
+            use gage::{Mark, carry_forward_notes_named, scan, watermark};
+
+            pub const SCANNER = #{
+                name: "consumer",
+                description: "Read summaries",
+                tasks: #{ main: #{} },
+            };
+
+            pub async fn main() {
+                carry_forward_notes_named("summary").await?;
+                for n in scan().notes().name("summary").unseen("consumer").await? {
+                    println!("unseen {}", n.value);
+                    watermark(Mark::note(n), "consumer").await?;
+                }
+                Ok(())
+            }
+        "#;
+
+        let (tmp, store) = open_store();
+        let (dataset_id, dataset_sha_1, _) = seeded_dataset(tmp.path(), &store, ONE_LINE);
+        let (_writer_dir, writer) = compile_source(WRITER);
+        let writer = writer.unwrap();
+        let (_consumer_dir, consumer) = compile_source(CONSUMER);
+        let consumer = consumer.unwrap();
+
+        run_watermark_scan(&tmp, &store, &writer, &dataset_sha_1).await;
+        let (_, printed) = run_watermark_scan(&tmp, &store, &consumer, &dataset_sha_1).await;
+        assert_eq!(printed, ["unseen 1"]);
+        let (_, printed) = run_watermark_scan(&tmp, &store, &consumer, &dataset_sha_1).await;
+        assert!(printed.is_empty(), "the marked note is seen: {printed:?}");
+
+        let dataset_sha_2 = grow_dataset(tmp.path(), &store, &dataset_id, THREE_LINES);
+        run_watermark_scan(&tmp, &store, &writer, &dataset_sha_2).await;
+        let (_, printed) = run_watermark_scan(&tmp, &store, &consumer, &dataset_sha_2).await;
+        assert_eq!(printed, ["unseen 3"], "the replacement is unseen");
+        let (_, printed) = run_watermark_scan(&tmp, &store, &consumer, &dataset_sha_2).await;
+        assert!(printed.is_empty(), "the replacement is seen once marked");
     }
 
     const WATERMARK_SCANNER: &str = r#"

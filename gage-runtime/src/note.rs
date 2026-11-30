@@ -12,6 +12,20 @@
 //! input is `Error::Args`; a failure to reach the scan directory or
 //! the store is a VM error.
 //!
+//! A plain write always inserts. `.replace()` and `.once()` give the
+//! write a key, and a later write under the same key finds the note:
+//! `.replace()` records the write as that note's next commit, whose
+//! first parent is the note's prior commit and whose next parent is
+//! the target's commit, and `.once()` writes nothing and returns the
+//! note. The default key is the note's name, target, and author
+//! together, so a task holds one note of a name per target.
+//! `.replace_keyed(key)` and `.once_keyed(key)` take the key from the
+//! scanner instead, a string or a tuple in the form of an issue key;
+//! such a key is the scanner's alone to keep distinct, since the
+//! author is not part of it. A second write under a key in one scan
+//! replaces or returns the scan's own first write. A note's key has
+//! no ref; see `gage_store::note` for what holds in place of one.
+//!
 //! `scan().notes()` is a [`NotesQuery`]; awaiting it reads the notes
 //! written by this scan's tasks and the notes carried into it, and
 //! nothing else, through the scan-scoped `note` table. It takes no
@@ -27,21 +41,24 @@
 //! A `DateTime` value, as a note value or inside metadata, is stored
 //! as its RFC 3339 string.
 
+use std::fs;
+use std::io;
+
 use crate::datetime::DateTime;
 use crate::error::Error;
 use crate::value::{json_to_value, value_to_json};
 use datafusion::arrow::array::{Array, StringArray, TimestampMillisecondArray};
 use gage_core::datetime::now_ms;
 use gage_core::uuid::new_uuid;
-use gage_store::{NoteInput, NoteStore, NoteValue, StoreError};
+use gage_store::{NoteFull, NoteInput, NoteStore, NoteValue, StoreError, validate_key};
 use rune::alloc::fmt::TryWrite;
 use rune::runtime::{Formatter, Object, Protocol, Ref, Value, Vec as RuneVec, VmError};
 use rune::{Any, ContextError, Module};
 
 use crate::OUTPUT_SINK;
 use crate::attachment::scan_attachments;
-use crate::key::encode_key;
-use crate::scan::{Scan, current, run, sql_str, string_column};
+use crate::key::{KeyPolicy, encode_key, encode_object_key};
+use crate::scan::{Scan, ScanContext, current, run, sql_str, string_column};
 use crate::target::{Target, target_of};
 
 pub(crate) fn module() -> Result<Module, ContextError> {
@@ -56,6 +73,10 @@ pub(crate) fn types_module() -> Result<Module, ContextError> {
     m.function_meta(NoteWrite::target)?;
     m.function_meta(NoteWrite::metadata)?;
     m.function_meta(NoteWrite::carry_forward)?;
+    m.function_meta(NoteWrite::replace)?;
+    m.function_meta(NoteWrite::once)?;
+    m.function_meta(NoteWrite::replace_keyed)?;
+    m.function_meta(NoteWrite::once_keyed)?;
     m.associated_function(&Protocol::INTO_FUTURE, |w: NoteWrite| async move {
         do_write_note(w).await
     })?;
@@ -96,6 +117,12 @@ pub struct NoteWrite {
     metadata: Option<Value>,
     #[rune(skip)]
     carry_forward: Option<Value>,
+    /// What the write does with its key; `None` is a plain insert
+    #[rune(skip)]
+    policy: Option<KeyPolicy>,
+    /// The key as given; `None` under a policy is the default key
+    #[rune(skip)]
+    key: Option<Value>,
 }
 
 fn write_note(name: &str, value: Value) -> NoteWrite {
@@ -105,6 +132,8 @@ fn write_note(name: &str, value: Value) -> NoteWrite {
         target: None,
         metadata: None,
         carry_forward: None,
+        policy: None,
+        key: None,
     }
 }
 
@@ -135,6 +164,42 @@ impl NoteWrite {
         self.carry_forward = Some(key);
         self
     }
+
+    /// Replace the note an earlier write left under the default key:
+    /// this note's name, target, and author. The write becomes that
+    /// note's next commit. With no such note the write creates one.
+    #[rune::function(instance)]
+    fn replace(mut self) -> Self {
+        self.policy = Some(KeyPolicy::Replace);
+        self.key = None;
+        self
+    }
+
+    /// Write only when no note exists under the default key, and
+    /// return the existing note otherwise.
+    #[rune::function(instance)]
+    fn once(mut self) -> Self {
+        self.policy = Some(KeyPolicy::Once);
+        self.key = None;
+        self
+    }
+
+    /// As `replace`, under `key` in place of the default key: a
+    /// string, or a tuple of strings and integers.
+    #[rune::function(instance)]
+    fn replace_keyed(mut self, key: Value) -> Self {
+        self.policy = Some(KeyPolicy::Replace);
+        self.key = Some(key);
+        self
+    }
+
+    /// As `once`, under `key` in place of the default key.
+    #[rune::function(instance)]
+    fn once_keyed(mut self, key: Value) -> Self {
+        self.policy = Some(KeyPolicy::Once);
+        self.key = Some(key);
+        self
+    }
 }
 
 /// A note the scan wrote, as returned to the scanner.
@@ -158,6 +223,10 @@ pub struct Note {
     /// UNIX time millis
     #[rune(get)]
     pub created: i64,
+    /// The key a later write replaces or keeps the note under, or
+    /// `None` for a note written without one
+    #[rune(get)]
+    pub key: Option<String>,
     /// The note's commit: the carried commit for a carried note,
     /// `None` for a note this scan wrote, which has none until apply
     #[rune(skip)]
@@ -188,6 +257,8 @@ async fn do_write_note(w: NoteWrite) -> Written {
         target,
         metadata,
         carry_forward,
+        policy,
+        key,
     } = w;
     let note_value = match note_value(&value) {
         Ok(v) => v,
@@ -201,12 +272,20 @@ async fn do_write_note(w: NoteWrite) -> Written {
         Ok(k) => k,
         Err(e) => return Ok(Err(e)),
     };
+    let keyed = match policy {
+        Some(policy) => match key.as_ref().map(encode_object_key).transpose() {
+            Ok(key) => Some((policy, key)),
+            Err(e) => return Ok(Err(e)),
+        },
+        None => None,
+    };
     let written = match write_note_spec(NoteSpec {
         name,
         value: note_value,
         target,
         metadata,
         work_id,
+        keyed,
     })
     .await?
     {
@@ -217,6 +296,12 @@ async fn do_write_note(w: NoteWrite) -> Written {
         Some(json) => json_to_value(&json),
         None => rune::to_value(Object::new()).map_err(VmError::from)?,
     };
+    // A kept note returns the value it holds, not the one offered
+    let value = match &written.kept {
+        Some(NoteValue::Text(text)) => rune::to_value(text.clone()).map_err(VmError::from)?,
+        Some(NoteValue::Json(json)) => json_to_value(json),
+        None => value,
+    };
     Ok(Ok(Note {
         id: written.id,
         name: written.name,
@@ -225,7 +310,8 @@ async fn do_write_note(w: NoteWrite) -> Written {
         target: written.target,
         metadata,
         created: written.created,
-        commit: None,
+        key: written.key,
+        commit: written.commit,
     }))
 }
 
@@ -238,9 +324,13 @@ pub(crate) struct NoteSpec {
     pub(crate) target: Option<Target>,
     pub(crate) metadata: Option<serde_json::Value>,
     pub(crate) work_id: Option<String>,
+    /// The key policy and the key the scanner gave in storage form,
+    /// `None` for the default key; `None` overall for a plain insert
+    pub(crate) keyed: Option<(KeyPolicy, Option<String>)>,
 }
 
-/// A note as written to the scan directory
+/// A note as written to the scan directory, or the existing note a
+/// `once` write kept
 pub(crate) struct WrittenNote {
     pub(crate) id: String,
     pub(crate) name: String,
@@ -249,6 +339,71 @@ pub(crate) struct WrittenNote {
     pub(crate) target: Option<String>,
     pub(crate) metadata: Option<serde_json::Value>,
     pub(crate) created: i64,
+    pub(crate) key: Option<String>,
+    /// The value of the existing note when the write kept it
+    pub(crate) kept: Option<NoteValue>,
+    /// The commit of a kept note that is in the store
+    pub(crate) commit: Option<String>,
+}
+
+impl WrittenNote {
+    /// The existing note a `once` write kept, at `commit` when it is
+    /// in the store
+    fn kept(note: NoteFull, commit: Option<String>) -> Self {
+        WrittenNote {
+            id: note.id,
+            name: note.name,
+            author: note.author,
+            target: note.target,
+            metadata: note.metadata,
+            created: note.created_ms,
+            key: note.key,
+            kept: Some(note.value),
+            commit,
+        }
+    }
+}
+
+/// The note a key names.
+enum Prior {
+    /// Written by this scan, in the scan directory
+    InDir(Box<NoteFull>),
+    /// Live in the store, with its commit
+    Stored(Box<NoteFull>, String),
+}
+
+/// The default key of a note: its name, target, and author as a JSON
+/// array. The form holds characters a key from the scanner cannot, so
+/// the two never match each other.
+fn default_key(name: &str, target: Option<&str>, author: &str) -> String {
+    serde_json::Value::from(vec![name, target.unwrap_or(""), author]).to_string()
+}
+
+/// The note `key` names: the one this scan wrote under the key, else
+/// the live note in the store carrying it.
+fn prior_note(
+    ctx: &ScanContext,
+    notes: &NoteStore<'_>,
+    key: &str,
+) -> Result<Option<Prior>, VmError> {
+    match fs::read_to_string(ctx.paths.note_key_file(key)) {
+        Ok(id) => {
+            let dir = ctx.paths.notes_dir().join(id.trim());
+            let note = notes
+                .read_from_dir(&dir)
+                .map_err(|e| VmError::panic(format!("note dir {}: {e}", dir.display())))?;
+            // The file name is a digest of the key
+            if note.key.as_deref() == Some(key) {
+                return Ok(Some(Prior::InDir(Box::new(note))));
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(VmError::panic(format!("write_note: key {key}: {e}"))),
+    }
+    let live = notes
+        .live_under_key(key)
+        .map_err(|e| VmError::panic(format!("write_note: key {key}: {e}")))?;
+    Ok(live.map(|(note, commit)| Prior::Stored(Box::new(note), commit)))
 }
 
 /// Write the note under the calling task's scan context and output
@@ -280,7 +435,18 @@ pub(crate) async fn write_note_spec(spec: NoteSpec) -> Result<Result<WrittenNote
         None => (None, None),
     };
 
-    let id = new_uuid();
+    // A key from the scanner follows the rules of an issue key
+    let key = match &spec.keyed {
+        Some((_, Some(key))) => {
+            if let Err(e) = validate_key(key) {
+                return Ok(Err(Error::Args(format!("write_note: {e}"))));
+            }
+            Some(key.clone())
+        }
+        Some((_, None)) => Some(default_key(&spec.name, target.as_deref(), &author)),
+        None => None,
+    };
+    let policy = spec.keyed.as_ref().map(|(policy, _)| *policy);
     let input = NoteInput {
         name: &spec.name,
         value: spec.value,
@@ -288,16 +454,70 @@ pub(crate) async fn write_note_spec(spec: NoteSpec) -> Result<Result<WrittenNote
         target: target.as_deref(),
         metadata: spec.metadata.clone(),
         work_id: spec.work_id.as_deref(),
+        key: key.as_deref(),
     };
-    let written = {
+    // The lookup and the write hold the store lock together, so two
+    // tasks writing under one key do not both find nothing
+    let (id, written) = {
         let store = ctx.store.lock().await;
-        NoteStore::from(&*store).write_to_dir(
-            &ctx.paths.notes_dir().join(&id),
-            &id,
-            &input,
-            &ctx.scan_id,
-            pinned.as_deref(),
-        )
+        let notes = NoteStore::from(&*store);
+        let prior = match &key {
+            Some(key) => prior_note(&ctx, &notes, key)?,
+            None => None,
+        };
+        let notes_dir = ctx.paths.notes_dir();
+        let pinned = pinned.as_deref();
+        match (policy, prior) {
+            (Some(KeyPolicy::Once), Some(Prior::InDir(note))) => {
+                tracing::debug!(
+                    id = note.id,
+                    name = spec.name,
+                    key,
+                    "write_note: kept the scan's own"
+                );
+                return Ok(Ok(WrittenNote::kept(*note, None)));
+            }
+            (Some(KeyPolicy::Once), Some(Prior::Stored(note, commit))) => {
+                tracing::debug!(id = note.id, name = spec.name, key, "write_note: kept");
+                return Ok(Ok(WrittenNote::kept(*note, Some(commit))));
+            }
+            (Some(KeyPolicy::Replace), Some(Prior::InDir(note))) => {
+                // The scan's first write replaced a live note, or
+                // created one; the second write does the same
+                let dir = notes_dir.join(&note.id);
+                let prev = notes
+                    .replaced_in_dir(&dir)
+                    .map_err(|e| VmError::panic(format!("write_note: read {}: {e}", note.id)))?;
+                fs::remove_dir_all(&dir)
+                    .map_err(|e| VmError::panic(format!("write_note: remove {}: {e}", note.id)))?;
+                let written =
+                    notes.write_replace_to_dir(&dir, &input, &ctx.scan_id, pinned, prev.as_deref());
+                (note.id, written)
+            }
+            (Some(KeyPolicy::Replace), Some(Prior::Stored(note, commit))) => {
+                let dir = notes_dir.join(&note.id);
+                let written =
+                    notes.write_replace_to_dir(&dir, &input, &ctx.scan_id, pinned, Some(&commit));
+                (note.id, written)
+            }
+            (Some(KeyPolicy::Replace), None) => {
+                let id = new_uuid();
+                let written = notes.write_replace_to_dir(
+                    &notes_dir.join(&id),
+                    &input,
+                    &ctx.scan_id,
+                    pinned,
+                    None,
+                );
+                (id, written)
+            }
+            (Some(KeyPolicy::Once), None) | (None, _) => {
+                let id = new_uuid();
+                let written =
+                    notes.write_to_dir(&notes_dir.join(&id), &id, &input, &ctx.scan_id, pinned);
+                (id, written)
+            }
+        }
     };
     match written {
         Ok(()) => {}
@@ -313,7 +533,17 @@ pub(crate) async fn write_note_spec(spec: NoteSpec) -> Result<Result<WrittenNote
         ) => return Ok(Err(Error::Args(format!("write_note target: {e}")))),
         Err(e) => return Err(VmError::panic(format!("write_note: {e}"))),
     }
-    tracing::debug!(id, name = spec.name, author, target, "write_note");
+    // Recorded after the write, so the file never names a note that
+    // was refused
+    if let Some(key) = &key {
+        let file = ctx.paths.note_key_file(key);
+        let recorded = file
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&file, &id));
+        recorded.map_err(|e| VmError::panic(format!("write_note: key {key}: {e}")))?;
+    }
+    tracing::debug!(id, name = spec.name, author, target, key, "write_note");
     Ok(Ok(WrittenNote {
         id,
         name: spec.name,
@@ -321,6 +551,9 @@ pub(crate) async fn write_note_spec(spec: NoteSpec) -> Result<Result<WrittenNote
         target,
         metadata: spec.metadata,
         created: now_ms(),
+        key,
+        kept: None,
+        commit: None,
     }))
 }
 
@@ -474,7 +707,7 @@ pub(crate) async fn fetch_notes(select: NotesSelect) -> Result<Vec<Note>, VmErro
         None => String::new(),
     };
     let sql = format!(
-        "SELECT id, name, target, author, value, text, metadata, created, commit \
+        "SELECT id, name, target, author, value, text, metadata, created, commit, key \
          FROM note{filter} ORDER BY created, id"
     );
     let batches = run(ctx.scan_context().await?, &sql).await?;
@@ -493,6 +726,7 @@ pub(crate) async fn fetch_notes(select: NotesSelect) -> Result<Vec<Note>, VmErro
             .downcast_ref::<TimestampMillisecondArray>()
             .expect("note created is a timestamp column");
         let commits = string_column(batch, 8);
+        let keys = string_column(batch, 9);
         let optional =
             |arr: &StringArray, i: usize| arr.is_valid(i).then(|| arr.value(i).to_string());
         for i in 0..batch.num_rows() {
@@ -513,6 +747,7 @@ pub(crate) async fn fetch_notes(select: NotesSelect) -> Result<Vec<Note>, VmErro
                 target: optional(targets, i),
                 metadata,
                 created: createds.value(i),
+                key: optional(keys, i),
                 commit: optional(commits, i),
             });
         }

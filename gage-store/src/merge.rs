@@ -644,6 +644,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap()
     }

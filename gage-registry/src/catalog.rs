@@ -713,7 +713,7 @@ mod tests {
         assert!(catalog.problems.is_empty(), "{:?}", catalog.problems);
 
         // The source gains a scanner and loses one
-        write_scanner(&repo, "extra/added", "version: \"0.1.0\", api: 1,");
+        write_scanner(&repo, "extra/added", "version: \"0.1.0\", api: 2,");
         fs::remove_dir_all(repo.join("test/parent")).unwrap();
         commit(&repo);
         let catalog = fetch_catalog_in(&source, &cache).unwrap();
@@ -724,12 +724,12 @@ mod tests {
     fn a_source_scanner_without_a_version_or_an_api_is_left_out() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_scanner(root, "ns/good", "version: \"1.0.0\", api: 1,");
-        write_scanner(root, "ns/no-version", "api: 1,");
-        write_scanner(root, "ns/bad-version", "version: \"one\", api: 1,");
+        write_scanner(root, "ns/good", "version: \"1.0.0\", api: 2,");
+        write_scanner(root, "ns/no-version", "api: 2,");
+        write_scanner(root, "ns/bad-version", "version: \"one\", api: 2,");
         write_scanner(root, "ns/no-api", "version: \"1.0.0\",");
         fs::rename(root.join("ns/good"), root.join("ns/moved")).unwrap();
-        write_scanner(root, "ns/good", "version: \"1.0.0\", api: 1,");
+        write_scanner(root, "ns/good", "version: \"1.0.0\", api: 2,");
 
         let catalog = ScannerSet::read_source(root);
         assert_eq!(names(catalog.iter()), ["ns/good"]);
@@ -834,17 +834,17 @@ mod tests {
     fn an_upgrade_takes_newer_versions_and_new_requirements() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("lib/scanners");
-        write_scanner(&root, "ns/old", "version: \"1.0.0\", api: 1,");
-        write_scanner(&root, "ns/same", "version: \"1.0.0\", api: 1,");
-        write_scanner(&root, "ns/gone", "version: \"1.0.0\", api: 1,");
+        write_scanner(&root, "ns/old", "version: \"1.0.0\", api: 2,");
+        write_scanner(&root, "ns/same", "version: \"1.0.0\", api: 2,");
+        write_scanner(&root, "ns/gone", "version: \"1.0.0\", api: 2,");
         let source = tmp.path().join("source");
         write_scanner(
             &source,
             "ns/old",
-            "version: \"1.1.0\", api: 1, requires: [\"ns/dep\"],",
+            "version: \"1.1.0\", api: 2, requires: [\"ns/dep\"],",
         );
-        write_scanner(&source, "ns/same", "version: \"1.0.0\", api: 1,");
-        write_scanner(&source, "ns/dep", "version: \"0.3.0\", api: 1,");
+        write_scanner(&source, "ns/same", "version: \"1.0.0\", api: 2,");
+        write_scanner(&source, "ns/dep", "version: \"0.3.0\", api: 2,");
         let catalog = ScannerSet::read_source(&source);
         let installed = ScannerSet::read_installed(&root);
 
@@ -875,7 +875,7 @@ mod tests {
     fn a_scanner_for_a_newer_api_is_refused_and_held() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("lib/scanners");
-        write_scanner(&root, "ns/ahead", "version: \"1.0.0\", api: 1,");
+        write_scanner(&root, "ns/ahead", "version: \"1.0.0\", api: 2,");
         let source = tmp.path().join("source");
         let newer = crate::scanner::API_LEVEL + 1;
         write_scanner(
@@ -905,9 +905,9 @@ mod tests {
     fn one_scanner_name_installs_from_two_namespaces() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("lib/scanners");
-        write_scanner(&root, "a/same", "version: \"1.0.0\", api: 1,");
+        write_scanner(&root, "a/same", "version: \"1.0.0\", api: 2,");
         let source = tmp.path().join("source");
-        write_scanner(&source, "b/same", "version: \"1.0.0\", api: 1,");
+        write_scanner(&source, "b/same", "version: \"1.0.0\", api: 2,");
         let catalog = ScannerSet::read_source(&source);
         let installed = ScannerSet::read_installed(&root);
 
@@ -920,7 +920,7 @@ mod tests {
     #[test]
     fn a_source_cannot_publish_under_the_local_namespace() {
         let tmp = tempfile::tempdir().unwrap();
-        write_scanner(tmp.path(), "local/mine", "version: \"1.0.0\", api: 1,");
+        write_scanner(tmp.path(), "local/mine", "version: \"1.0.0\", api: 2,");
         let catalog = ScannerSet::read_source(tmp.path());
         assert!(catalog.is_empty());
         assert!(
@@ -935,19 +935,19 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("source");
         let newer = crate::scanner::API_LEVEL + 1;
-        write_scanner(&source, "gage/one", "version: \"1.0.0\", api: 1,");
+        write_scanner(&source, "gage/one", "version: \"1.0.0\", api: 2,");
         write_scanner(
             &source,
             "gage/two",
-            "version: \"1.0.0\", api: 1, hidden: true, requires: [\"lib/dep\"],",
+            "version: \"1.0.0\", api: 2, hidden: true, requires: [\"lib/dep\"],",
         );
         write_scanner(
             &source,
             "gage/ahead",
             &format!("version: \"1.0.0\", api: {newer},"),
         );
-        write_scanner(&source, "lib/dep", "version: \"1.0.0\", api: 1,");
-        write_scanner(&source, "lib/other", "version: \"1.0.0\", api: 1,");
+        write_scanner(&source, "lib/dep", "version: \"1.0.0\", api: 2,");
+        write_scanner(&source, "lib/other", "version: \"1.0.0\", api: 2,");
         let catalog = ScannerSet::read_source(&source);
         let root = tmp.path().join("lib/scanners");
 

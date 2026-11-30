@@ -384,6 +384,7 @@ pub fn add(args: NoteAddArgs) -> Result<(), CliError> {
                 target: target.as_deref(),
                 metadata: metadata.clone(),
                 work_id: None,
+                key: None,
             })
             .map_err(|e| DialogError::Failed(e.to_string()))?;
         Ok(format!("Added note {}", style::outro_id(&store, NOTE_TYPE, &id)).into())

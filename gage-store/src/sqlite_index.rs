@@ -32,13 +32,13 @@ use crate::object::{LinkFile, Object};
 /// changes: the `attr` rows are extracted at write time, so a list
 /// change reaches existing objects only through a rebuild. A mismatch
 /// discards the file and rebuilds from an empty ref table.
-pub const INDEX_SCHEMA_VERSION: u32 = 5;
+pub const INDEX_SCHEMA_VERSION: u32 = 6;
 
 /// Every type's `INDEXED_ATTRS` on one line, kept beside the version
 /// the lists are bound to. A test compares it to the live lists, so a
 /// list change fails until both this line and the version move.
 #[cfg(test)]
-pub(crate) const INDEXED_ATTRS_SNAPSHOT: &str = "attachment=name,key;dataset=;issue=name,status,key;note=name,work_id;scan=;session=summary.model;share=";
+pub(crate) const INDEXED_ATTRS_SNAPSHOT: &str = "attachment=name,key;dataset=;issue=name,status,key;note=name,work_id,key;scan=;session=summary.model;share=";
 
 const SCHEMA: &str = "
 CREATE TABLE meta (schema_version INTEGER NOT NULL);

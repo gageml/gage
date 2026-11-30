@@ -672,6 +672,7 @@ impl Backend {
             target: Some(&target),
             metadata: None,
             work_id: None,
+            key: None,
         })?;
         note_from_full(notes.get(&id)?)
     }

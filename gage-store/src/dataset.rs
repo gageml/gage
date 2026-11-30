@@ -1261,6 +1261,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap()
     }
@@ -1636,6 +1637,7 @@ mod tests {
             target: Some(&url),
             metadata: None,
             work_id: None,
+            key: None,
         };
         let dir = tmp.path().join("notes");
         let unpinned = notes.write_to_dir(&dir.join("a"), "notea", &input, "SCAN1", None);
@@ -1654,7 +1656,7 @@ mod tests {
                 Some(&fetched.commit_sha),
             )
             .unwrap();
-        notes.create_from_dir(&dir.join(id)).unwrap();
+        notes.apply_from_dir(&dir.join(id)).unwrap();
         assert_eq!(
             notes.get(id).unwrap().target_commit,
             Some(fetched.commit_sha.clone())

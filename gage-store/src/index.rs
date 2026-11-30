@@ -459,6 +459,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap()
     }
@@ -945,6 +946,7 @@ mod tests {
                 target: Some(&format!("note:{a}")),
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
         notes
@@ -969,6 +971,7 @@ mod tests {
                 target: Some(&format!("note:{c1}")),
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
         let c2 = note(&store, "c2");
@@ -1135,6 +1138,7 @@ mod tests {
                 target: Some(&format!("note:{root}")),
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
         notes

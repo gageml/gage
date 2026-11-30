@@ -633,7 +633,7 @@ mod tests {
     #[test]
     fn a_step_names_the_version_change_and_the_requiring_scanner() {
         let tmp = tempfile::tempdir().unwrap();
-        write_scanner(tmp.path(), "ns/one", "version: \"1.1.0\", api: 1,");
+        write_scanner(tmp.path(), "ns/one", "version: \"1.1.0\", api: 2,");
         let set = ScannerSet::read_installed(tmp.path());
         let entry = set.get("ns/one").unwrap();
 
@@ -701,7 +701,7 @@ mod tests {
     #[test]
     fn a_search_matches_every_term_in_the_name_or_description() {
         let tmp = tempfile::tempdir().unwrap();
-        write_scanner(tmp.path(), "ns/code-review", "version: \"1.0.0\", api: 1,");
+        write_scanner(tmp.path(), "ns/code-review", "version: \"1.0.0\", api: 2,");
         let set = ScannerSet::read_installed(tmp.path());
         let entry = set.get("ns/code-review").unwrap();
         let terms = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
@@ -719,7 +719,7 @@ mod tests {
         write_scanner(
             tmp.path(),
             "ns/full",
-            "version: \"1.0.0\", api: 1, requires: [\"ns/dep\"],",
+            "version: \"1.0.0\", api: 2, requires: [\"ns/dep\"],",
         );
         write_scanner(tmp.path(), "ns/bare", "");
         let set = ScannerSet::read_installed(tmp.path());

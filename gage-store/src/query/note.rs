@@ -45,11 +45,12 @@ use crate::{NOTE_TYPE, NoteStore, NoteValue, Order, SelectedTip, Store, StoreErr
 /// Columns read from the object rather than the index. A projection
 /// touching none of these never opens an object.
 const ATTRS_COLS: &[&str] = &[
-    "name", "target", "author", "value", "text", "metadata", "scan", "work_id",
+    "name", "target", "author", "value", "text", "metadata", "scan", "work_id", "key",
 ];
 
 const NAME_COL: &str = "name";
 const WORK_ID_COL: &str = "work_id";
+const KEY_COL: &str = "key";
 const CREATED_COL: &str = "created";
 
 pub(crate) fn stored_note_schema() -> SchemaRef {
@@ -89,6 +90,8 @@ pub(crate) fn stored_note_schema() -> SchemaRef {
         // The key under which a scan's carry_forward_notes links
         // the note
         Field::new(WORK_ID_COL, DataType::Utf8, true),
+        // The identity a later write replaces or keeps the note under
+        Field::new(KEY_COL, DataType::Utf8, true),
         // System
         // Shortest prefix of `id` unique among the notes listed
         system(Field::new("id_prefix", DataType::Utf8, false)),
@@ -135,7 +138,10 @@ impl TableProvider for StoredNoteTable {
         Ok(filters
             .iter()
             .map(|f| {
-                if attr_equals(f, NAME_COL).is_some() || attr_equals(f, WORK_ID_COL).is_some() {
+                if attr_equals(f, NAME_COL).is_some()
+                    || attr_equals(f, WORK_ID_COL).is_some()
+                    || attr_equals(f, KEY_COL).is_some()
+                {
                     TableProviderFilterPushDown::Exact
                 } else {
                     filter::pushdown(f, "id")
@@ -259,7 +265,7 @@ impl StoredNoteExec {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let notes = NoteStore::from(&*store);
 
-        // Name and work_id equality go to the index's attribute
+        // Name, work_id, and key equality go to the index's attribute
         // table; every other selection happens on the returned tips
         let mut query = notes.query().order(Order::CreatedDesc);
         for name in self.filters.iter().filter_map(|f| attr_equals(f, NAME_COL)) {
@@ -271,6 +277,9 @@ impl StoredNoteExec {
             .filter_map(|f| attr_equals(f, WORK_ID_COL))
         {
             query = query.work_id(&key);
+        }
+        for key in self.filters.iter().filter_map(|f| attr_equals(f, KEY_COL)) {
+            query = query.key(&key);
         }
         let mut tips: Vec<SelectedTip> = query.tips().map_err(external)?;
         if let Some(id_filter) = IdFilter::new(&self.filters, "id")? {
@@ -296,6 +305,7 @@ impl StoredNoteExec {
         let mut modifieds = TimestampMillisecondBuilder::with_capacity(len);
         let mut scans = StringBuilder::new();
         let mut work_ids = StringBuilder::new();
+        let mut keys = StringBuilder::new();
         let mut id_prefixes = StringBuilder::with_capacity(len, len * 4);
         let mut locators = StringBuilder::with_capacity(len, len * 44);
         let mut commits = StringBuilder::with_capacity(len, len * 40);
@@ -331,6 +341,7 @@ impl StoredNoteExec {
                 metadatas.append_null();
                 scans.append_null();
                 work_ids.append_null();
+                keys.append_null();
                 continue;
             };
             names.append_value(&note.name);
@@ -345,6 +356,7 @@ impl StoredNoteExec {
             metadatas.append_option(note.metadata.as_ref().map(|m| m.to_string()));
             scans.append_option(note.scan.as_deref());
             work_ids.append_option(note.work_id.as_deref());
+            keys.append_option(note.key.as_deref());
         }
 
         let batch = RecordBatch::try_new(
@@ -361,6 +373,7 @@ impl StoredNoteExec {
                 Arc::new(modifieds.finish().with_timezone("UTC")),
                 Arc::new(scans.finish()),
                 Arc::new(work_ids.finish()),
+                Arc::new(keys.finish()),
                 Arc::new(id_prefixes.finish()),
                 Arc::new(locators.finish()),
                 Arc::new(commits.finish()),
@@ -392,6 +405,7 @@ pub(crate) fn note_rows(
     let mut modifieds = TimestampMillisecondBuilder::with_capacity(len);
     let mut scans = StringBuilder::new();
     let mut work_ids = StringBuilder::new();
+    let mut keys = StringBuilder::new();
     let mut id_prefixes = StringBuilder::with_capacity(len, len * 4);
     let mut locators = StringBuilder::with_capacity(len, len * 44);
     let mut commits = StringBuilder::with_capacity(len, len * 40);
@@ -412,6 +426,7 @@ pub(crate) fn note_rows(
         modifieds.append_value(note.modified_ms);
         scans.append_option(note.scan.as_deref());
         work_ids.append_option(note.work_id.as_deref());
+        keys.append_option(note.key.as_deref());
         let n = prefix_len.get(&note.id).copied().unwrap_or(note.id.len());
         id_prefixes.append_value(note.id.chars().take(n).collect::<String>());
         locators.append_option(scoped.commit.as_ref().map(|c| format!("git:{c}")));
@@ -431,6 +446,7 @@ pub(crate) fn note_rows(
             Arc::new(modifieds.finish().with_timezone("UTC")),
             Arc::new(scans.finish()),
             Arc::new(work_ids.finish()),
+            Arc::new(keys.finish()),
             Arc::new(id_prefixes.finish()),
             Arc::new(locators.finish()),
             Arc::new(commits.finish()),
@@ -568,6 +584,7 @@ mod tests {
                     target: None,
                     metadata: Some(serde_json::json!({"model": "m"})),
                     work_id: None,
+                    key: None,
                 })
                 .unwrap();
             notes
@@ -578,6 +595,7 @@ mod tests {
                     target: None,
                     metadata: None,
                     work_id: None,
+                    key: None,
                 })
                 .unwrap();
         }
@@ -636,6 +654,7 @@ mod tests {
                     target: None,
                     metadata: None,
                     work_id: None,
+                    key: None,
                 })
                 .unwrap()
         };

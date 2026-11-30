@@ -97,6 +97,7 @@ fn write_note(writer: &StoreWriterConfig, input: NoteWriteInput) -> CustomToolOu
         target: target.as_deref(),
         metadata: None,
         work_id: None,
+        key: None,
     });
     match result {
         Ok(id) => CustomToolOutcome::Success(Value::String(match target {

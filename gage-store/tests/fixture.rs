@@ -179,6 +179,7 @@ fn write_generation_1_fixture() {
             target: None,
             metadata: Some(serde_json::json!({"kind": "text"})),
             work_id: Some("fixture:run:1"),
+            key: None,
         })
         .unwrap();
     NoteStore::from(&store)
@@ -189,6 +190,7 @@ fn write_generation_1_fixture() {
             target: Some(&format!("note:{note_id}")),
             metadata: None,
             work_id: None,
+            key: None,
         })
         .unwrap();
 

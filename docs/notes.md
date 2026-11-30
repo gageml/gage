@@ -61,13 +61,45 @@ named `<kind>[finding]`, and the `findings` scanner reads every note matching
 
 Every note records an `author`, the identity of its writer. Nothing constrains
 `(name, target, author)`: the same writer may say the same thing about the same
-target any number of times, and a plain write always inserts.
+target any number of times, and a plain write always inserts. A scanner can ask
+for one note instead. See [Replacing a note](#replacing-a-note).
 
 - `task:<scanner>:<task>` is a scanner task. The runtime sets this author on
   every note a task writes, including notes written through a tool an agent
   called.
 - `user:<username>` is a person writing through the CLI, the TUI, or the Gage
   tools in a Claude Code session.
+
+## Replacing a note
+
+A plain write always adds a note. A scanner that wants one current note in
+place of a growing list asks for it at the write:
+
+- `.replace()` replaces the note that an earlier write left. The note keeps its
+  ID, and the earlier value stays in the note's history.
+- `.once()` writes the note the first time only. A later write returns the
+  existing note and changes nothing.
+
+Both find the earlier note by a _key_. The default key is the note's name,
+target, and author together, so a task holds one note of a name for each
+target. A scanner that was renamed has a new author, and its next write adds a
+note in place of replacing one.
+
+`.replace_keyed(key)` and `.once_keyed(key)` use a key that the scanner gives in
+place of the default. A key is lowercase and has no spaces. The author is not
+part of such a key, so the scanner keeps it distinct from the keys of other
+scanners.
+
+```rust (rune)
+write_note("summary", text).target(session).replace().await?;
+```
+
+Nothing stops two notes from holding one key. A fetch from another store can
+bring a second one. A write that replaces uses the most recently changed note
+and deletes the others.
+
+A note that was replaced or edited is _unseen_ again by a task that had
+watermarked it.
 
 ## Carry forward
 

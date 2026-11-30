@@ -6,6 +6,16 @@
 //! the target's commit. Tree construction, commit parents, edits, and
 //! tombstones are the generic object model's job; see
 //! [`crate::object`].
+//!
+//! `attrs.key` is the identity a scan's write gave the note so that a
+//! later write under the same key replaces the note or leaves it in
+//! place. Unlike the key of an issue or an attachment (see
+//! [`crate::key`]), a note's key has no ref and nothing makes it
+//! unique: it is an indexed attribute a write looks up. A fetch or two
+//! scans at once can leave two live notes under one key. A lookup
+//! takes the most recently modified, and a replacement deletes the
+//! others at apply, so a key names one live note after any
+//! replacement.
 
 use std::fs;
 use std::path::Path;
@@ -16,19 +26,24 @@ use serde_json::Value as JsonValue;
 
 use crate::index::{ObjectQuery, Order, SelectedTip};
 use crate::object::{
-    EditOutcome, Object, ObjectTree, object_ref, recognized_as, require_target_commit,
-    require_type, resolve_target,
+    EditOutcome, FIRST_PARENT_FILE, Object, ObjectTree, object_ref, recognized_as,
+    require_target_commit, require_type, resolve_target,
 };
 use crate::{Store, StoreError};
 
 pub const OBJECT_TYPE: &str = "gage::note";
 pub(crate) const OBJECT_VERSION: &str = "1";
 /// Attribute paths the index extracts from a note's `attrs.json`.
-pub(crate) const INDEXED_ATTRS: &[&str] = &["name", "work_id"];
+pub(crate) const INDEXED_ATTRS: &[&str] = &["name", "work_id", "key"];
 const TEXT_VALUE_FILE: &str = "value.txt";
 const JSON_VALUE_FILE: &str = "value.json";
 const TARGET_LINK: &str = "target.link";
 const ATTRS_FILE: &str = "attrs.json";
+/// Scan directory only: present when the note was written as a
+/// replacement, so apply deletes every other live note under its key.
+/// The commit it replaces, when one existed at the write, is in
+/// `first-parent` beside it.
+const REPLACE_FILE: &str = "replace";
 /// The files this type writes beside `attrs.json`. An edit keeps a
 /// file under any other name.
 pub(crate) const CONTENT_FILES: &[&str] = &[TEXT_VALUE_FILE, JSON_VALUE_FILE, TARGET_LINK];
@@ -70,6 +85,10 @@ pub struct NoteInput<'a> {
     /// The key under which a scan's `carry_forward_notes(key)`
     /// links this note. `None` means no scan carries it by key.
     pub work_id: Option<&'a str>,
+    /// The identity a later write replaces or keeps the note under.
+    /// `None` means no write ever matches the note. Stored verbatim
+    /// and not checked: a note's key is not a ref name.
+    pub key: Option<&'a str>,
 }
 
 /// Input to [`NoteStore::edit`]. Every field is optional; `None`
@@ -98,6 +117,8 @@ pub struct NoteRecord {
     pub scan: Option<String>,
     /// The work id, from `attrs.work_id`
     pub work_id: Option<String>,
+    /// The replace key, from `attrs.key`
+    pub key: Option<String>,
     /// From the `created` blob: milliseconds since the Unix epoch.
     pub created_ms: i64,
     /// From the `modified` blob: milliseconds since the Unix epoch.
@@ -118,6 +139,8 @@ pub struct NoteFull {
     pub scan: Option<String>,
     /// The work id, from `attrs.work_id`
     pub work_id: Option<String>,
+    /// The replace key, from `attrs.key`
+    pub key: Option<String>,
     /// The commit `target.link` names; `None` when the note has no
     /// target.
     pub target_commit: Option<String>,
@@ -139,6 +162,8 @@ struct NoteAttrs {
     scan: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 impl NoteStore<'_> {
@@ -156,6 +181,7 @@ impl NoteStore<'_> {
             metadata: input.metadata,
             scan: None,
             work_id: input.work_id.map(String::from),
+            key: input.key.map(String::from),
         };
         let tree = build_tree(&attrs, &input.value, target_sha)?;
         let id = new_uuid();
@@ -183,6 +209,36 @@ impl NoteStore<'_> {
         scan: &str,
         target_commit: Option<&str>,
     ) -> Result<(), StoreError> {
+        let _ = id;
+        self.write_dir(dir, input, scan, target_commit, None)
+    }
+
+    /// Write a note as [`NoteStore::write_to_dir`] does and mark it a
+    /// replacement under its key: apply deletes every other live note
+    /// carrying the key. `prev` is the commit of the live note the
+    /// write replaces, when one exists; `dir` is then named by that
+    /// note's id, and apply writes the tree as its next commit.
+    pub fn write_replace_to_dir(
+        &self,
+        dir: &Path,
+        input: &NoteInput,
+        scan: &str,
+        target_commit: Option<&str>,
+        prev: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.write_dir(dir, input, scan, target_commit, Some(prev))
+    }
+
+    /// The tree of a note under `dir`. `replace` is `None` for a plain
+    /// write and otherwise the commit the write replaces, if any.
+    fn write_dir(
+        &self,
+        dir: &Path,
+        input: &NoteInput,
+        scan: &str,
+        target_commit: Option<&str>,
+        replace: Option<Option<&str>>,
+    ) -> Result<(), StoreError> {
         let link = match input.target {
             Some(url) => match (resolve_target(self.store, url), target_commit) {
                 (Ok(tip), commit) => Some(commit.map_or(tip, String::from)),
@@ -201,6 +257,7 @@ impl NoteStore<'_> {
             metadata: input.metadata.clone(),
             scan: Some(scan.to_string()),
             work_id: input.work_id.map(String::from),
+            key: input.key.map(String::from),
         };
         let tree = build_tree(&attrs, &input.value, link)?;
         let write = |name: &str, bytes: &[u8]| -> Result<(), StoreError> {
@@ -224,24 +281,74 @@ impl NoteStore<'_> {
             let content: String = shas.iter().map(|s| format!("{s}\n")).collect();
             write(name, content.as_bytes())?;
         }
-        let _ = id;
+        if let Some(prev) = replace {
+            write(REPLACE_FILE, b"")?;
+            if let Some(sha) = prev {
+                write(FIRST_PARENT_FILE, format!("{sha}\n").as_bytes())?;
+            }
+        }
         Ok(())
     }
 
-    /// Create the note [`NoteStore::write_to_dir`] wrote under `dir`.
-    /// The directory name is the note's id. Idempotent: a note whose ref
-    /// already exists is not rewritten. Returns `(id, commit SHA)`.
-    pub fn create_from_dir(&self, dir: &Path) -> Result<(String, String), StoreError> {
+    /// Apply the note under `dir`: create it, or when the tree
+    /// replaces a live note, write it as that note's next commit. A
+    /// replacement then deletes every other live note under its key.
+    /// The directory name is the note's id. Idempotent: a created note
+    /// whose ref already exists is not rewritten, and a replacement
+    /// whose content the note already holds writes nothing. Returns
+    /// `(id, commit SHA)`.
+    pub fn apply_from_dir(&self, dir: &Path) -> Result<(String, String), StoreError> {
         let record = read_note_dir(dir)?;
-        if let Some(sha) = self.store.rev_parse(&object_ref(&record.id))? {
-            return Ok((record.id, sha));
-        }
         let tree = build_tree(&record.attrs, &record.value, record.target_commit)?;
-        let message = format!("note: {}", record.attrs.name);
-        let sha = self
-            .store
-            .create(OBJECT_TYPE, OBJECT_VERSION, &record.id, &tree, &message)?;
+        let sha = match &record.replaces {
+            Some(_) => {
+                let object = self.store.resolve_typed(&record.id, OBJECT_TYPE)?;
+                let message = format!("note replace: {}", record.attrs.name);
+                match self.store.edit(&object, &tree, &message)? {
+                    EditOutcome::Written(sha) => sha,
+                    EditOutcome::Unchanged => object.commit_sha,
+                }
+            }
+            None => match self.store.rev_parse(&object_ref(&record.id))? {
+                Some(sha) => sha,
+                None => {
+                    let message = format!("note: {}", record.attrs.name);
+                    self.store
+                        .create(OBJECT_TYPE, OBJECT_VERSION, &record.id, &tree, &message)?
+                }
+            },
+        };
+        if record.replace
+            && let Some(key) = &record.attrs.key
+        {
+            for tip in self.query().key(key).tips()? {
+                if tip.id != record.id {
+                    self.delete(&tip.id)?;
+                }
+            }
+        }
         Ok((record.id, sha))
+    }
+
+    /// The commit a note directory written by
+    /// [`NoteStore::write_replace_to_dir`] replaces, when it names one.
+    pub fn replaced_in_dir(&self, dir: &Path) -> Result<Option<String>, StoreError> {
+        read_first_parent(dir)
+    }
+
+    /// The live note carrying `key` with its commit: the most recently
+    /// modified when several carry it, or `None` when none does.
+    pub fn live_under_key(&self, key: &str) -> Result<Option<(NoteFull, String)>, StoreError> {
+        let tips = self
+            .query()
+            .key(key)
+            .order(Order::ModifiedDesc)
+            .limit(1)
+            .tips()?;
+        match tips.into_iter().next() {
+            Some(tip) => Ok(Some((self.at_commit(&tip.sha)?, tip.sha))),
+            None => Ok(None),
+        }
     }
 
     /// Read the note [`NoteStore::write_to_dir`] wrote under `dir`, as
@@ -268,6 +375,7 @@ impl NoteStore<'_> {
             metadata: record.attrs.metadata,
             scan: record.attrs.scan,
             work_id: record.attrs.work_id,
+            key: record.attrs.key,
             target_commit: record.target_commit,
             created_ms: written_ms,
             modified_ms: written_ms,
@@ -361,6 +469,12 @@ impl<'a> NoteQuery<'a> {
         self
     }
 
+    /// Select notes whose replace key equals `key`.
+    pub fn key(mut self, key: &str) -> Self {
+        self.query.attrs.push(("key", key.to_string()));
+        self
+    }
+
     pub fn order(mut self, order: Order) -> Self {
         self.query.order = order;
         self
@@ -406,6 +520,7 @@ impl<'a> NoteQuery<'a> {
                 metadata: full.metadata,
                 scan: full.scan,
                 work_id: full.work_id,
+                key: full.key,
                 created_ms: full.created_ms,
                 modified_ms: full.modified_ms,
             })
@@ -452,6 +567,22 @@ struct NoteDir {
     attrs: NoteAttrs,
     value: NoteValue,
     target_commit: Option<String>,
+    /// Whether the note was written as a replacement under its key
+    replace: bool,
+    /// The commit the note replaces, when it replaces a live note
+    replaces: Option<String>,
+}
+
+/// The commit in a note directory's `first-parent` file, when present.
+fn read_first_parent(dir: &Path) -> Result<Option<String>, StoreError> {
+    match fs::read_to_string(dir.join(FIRST_PARENT_FILE)) {
+        Ok(text) => Ok(Some(text.trim().to_string()).filter(|s| !s.is_empty())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(StoreError::Write {
+            path: dir.join(FIRST_PARENT_FILE),
+            source: e,
+        }),
+    }
 }
 
 /// Decode the files [`NoteStore::write_to_dir`] wrote under `dir`. The
@@ -505,11 +636,15 @@ fn read_note_dir(dir: &Path) -> Result<NoteDir, StoreError> {
         }
         None => None,
     };
+    let replace = dir.join(REPLACE_FILE).exists();
+    let replaces = read_first_parent(dir)?;
     Ok(NoteDir {
         id,
         attrs,
         value,
         target_commit,
+        replace,
+        replaces,
     })
 }
 
@@ -546,6 +681,7 @@ fn decode_full(object: &Object) -> Result<NoteFull, StoreError> {
         metadata: attrs.metadata,
         scan: attrs.scan,
         work_id: attrs.work_id,
+        key: attrs.key,
         target_commit: target_commit(object)?,
         created_ms: marker_ms(object, "created", object.header.created_ms)?,
         modified_ms: marker_ms(object, "modified", object.header.modified_ms)?,
@@ -608,6 +744,7 @@ mod tests {
                 target,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap()
     }
@@ -703,6 +840,7 @@ mod tests {
             target: Some(target),
             metadata: None,
             work_id: None,
+            key: None,
         })
     }
 
@@ -863,6 +1001,7 @@ mod tests {
                 target: None,
                 metadata: Some(metadata.clone()),
                 work_id: None,
+                key: None,
             })
             .unwrap();
         let without = notes
@@ -873,6 +1012,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
 
@@ -898,6 +1038,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
         let listing = run(git_in(
@@ -1298,6 +1439,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
         let target_sha = store.rev_parse(&object_ref(&target_id)).unwrap().unwrap();
@@ -1325,6 +1467,7 @@ mod tests {
                     target: Some(&url),
                     metadata: Some(serde_json::json!({"k": "v"})),
                     work_id: None,
+                    key: None,
                 },
                 "SCAN1",
                 Some(&pinned),
@@ -1337,7 +1480,7 @@ mod tests {
             format!("{pinned}\n")
         );
 
-        let (created_id, sha) = notes.create_from_dir(&dir).unwrap();
+        let (created_id, sha) = notes.apply_from_dir(&dir).unwrap();
         assert_eq!(created_id, id);
         let full = notes.get(id).unwrap();
         assert_eq!(full.name, "finding");
@@ -1352,7 +1495,152 @@ mod tests {
             [pinned],
             "the pinned commit is the link parent"
         );
-        assert_eq!(notes.create_from_dir(&dir).unwrap(), (id.to_string(), sha));
+        assert_eq!(notes.apply_from_dir(&dir).unwrap(), (id.to_string(), sha));
+    }
+
+    fn keyed(store: &Store, key: &str, value: &str) -> String {
+        NoteStore::from(store)
+            .create(NoteInput {
+                name: "summary",
+                value: NoteValue::Text(value.to_string()),
+                author: "task:s:t",
+                target: None,
+                metadata: None,
+                work_id: None,
+                key: Some(key),
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn live_under_key_takes_the_most_recently_modified() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, _fsck) = open_store(tmp.path());
+        let notes = NoteStore::from(&store);
+        assert!(notes.live_under_key("k").unwrap().is_none());
+        let older = keyed(&store, "k", "older");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let newer = keyed(&store, "k", "newer");
+        keyed(&store, "other", "x");
+        let (found, sha) = notes.live_under_key("k").unwrap().unwrap();
+        assert_eq!(found.id, newer);
+        assert_eq!(found.key.as_deref(), Some("k"));
+        assert_eq!(sha, rev_parse(&store, &newer));
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        notes
+            .edit(
+                &older,
+                NoteEdit {
+                    value: Some(NoteValue::Text("edited".into())),
+                    ..NoteEdit::default()
+                },
+            )
+            .unwrap();
+        let (found, _) = notes.live_under_key("k").unwrap().unwrap();
+        assert_eq!(found.id, older, "an edit makes a note the most recent");
+        assert_eq!(found.key.as_deref(), Some("k"), "an edit keeps the key");
+
+        notes.delete(&older).unwrap();
+        let (found, _) = notes.live_under_key("k").unwrap().unwrap();
+        assert_eq!(found.id, newer, "a deleted note holds no key");
+    }
+
+    #[test]
+    fn replace_writes_the_next_commit_and_deletes_other_notes_under_the_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, _fsck) = open_store(tmp.path());
+        let notes = NoteStore::from(&store);
+        let target = note(&store, "target", "t", None);
+        let target_sha = rev_parse(&store, &target);
+        let duplicate = keyed(&store, "k", "duplicate");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let prior = keyed(&store, "k", "prior");
+        let unrelated = keyed(&store, "other", "x");
+        let (live, prior_sha) = notes.live_under_key("k").unwrap().unwrap();
+        assert_eq!(live.id, prior);
+
+        let dir = tmp.path().join("notes").join(&prior);
+        let url = format!("note:{target}");
+        let input = NoteInput {
+            name: "summary",
+            value: NoteValue::Text("replacement".into()),
+            author: "task:s:t",
+            target: Some(&url),
+            metadata: None,
+            work_id: None,
+            key: Some("k"),
+        };
+        notes
+            .write_replace_to_dir(&dir, &input, "SCAN2", None, Some(&prior_sha))
+            .unwrap();
+        assert_eq!(
+            notes.replaced_in_dir(&dir).unwrap().as_deref(),
+            Some(prior_sha.as_str())
+        );
+        let staged = notes.read_from_dir(&dir).unwrap();
+        assert_eq!(staged.key.as_deref(), Some("k"));
+
+        let (id, sha) = notes.apply_from_dir(&dir).unwrap();
+        assert_eq!(id, prior);
+        assert_eq!(
+            store.read_commit(&sha).unwrap().parents,
+            [prior_sha.clone(), target_sha],
+            "the prior commit, then the target's commit"
+        );
+        let full = notes.get(&prior).unwrap();
+        assert_eq!(full.value, NoteValue::Text("replacement".into()));
+        assert_eq!(full.scan.as_deref(), Some("SCAN2"));
+        let tree = cat_file(&store, &format!("{sha}^{{tree}}"));
+        assert!(
+            !tree.contains("\treplace\n"),
+            "the replace marker stays in the scan directory: {tree}"
+        );
+        assert!(matches!(
+            notes.get(&duplicate),
+            Err(StoreError::ObjectDeleted(_))
+        ));
+        notes.get(&unrelated).unwrap();
+        assert_eq!(notes.query().key("k").count().unwrap(), 1);
+        assert_eq!(
+            notes.apply_from_dir(&dir).unwrap(),
+            (prior.clone(), sha),
+            "a second apply writes nothing"
+        );
+    }
+
+    #[test]
+    fn replace_with_no_prior_creates_the_note_and_deletes_others_under_the_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, _fsck) = open_store(tmp.path());
+        let notes = NoteStore::from(&store);
+        // A note that appeared under the key after the scan's write
+        // looked, as from a second scan running at once
+        let other = keyed(&store, "k", "other scan");
+        let id = "writtenwrittenwrittenwrit00";
+        let dir = tmp.path().join("notes").join(id);
+        let input = NoteInput {
+            name: "summary",
+            value: NoteValue::Text("mine".into()),
+            author: "task:s:t",
+            target: None,
+            metadata: None,
+            work_id: None,
+            key: Some("k"),
+        };
+        notes
+            .write_replace_to_dir(&dir, &input, "SCAN1", None, None)
+            .unwrap();
+        assert_eq!(notes.replaced_in_dir(&dir).unwrap(), None);
+        let (created, sha) = notes.apply_from_dir(&dir).unwrap();
+        assert_eq!(created, id);
+        assert!(store.read_commit(&sha).unwrap().parents.is_empty());
+        assert!(matches!(
+            notes.get(&other),
+            Err(StoreError::ObjectDeleted(_))
+        ));
+        let (live, _) = notes.live_under_key("k").unwrap().unwrap();
+        assert_eq!(live.id, id);
     }
 
     #[test]
@@ -1371,6 +1659,7 @@ mod tests {
                     target: Some("session:nope#1"),
                     metadata: None,
                     work_id: None,
+                    key: None,
                 },
                 "SCAN1",
                 None,
@@ -1397,6 +1686,7 @@ mod tests {
                 target: Some(&target_url),
                 metadata: Some(serde_json::json!({"m": true})),
                 work_id: Some("w"),
+                key: None,
             })
             .unwrap();
         let sha = rev_parse(&store, &id);

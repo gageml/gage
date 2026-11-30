@@ -1036,6 +1036,7 @@ fn note_write_callback(ctx: &ScanContext, sink: Option<&OutputSink>) -> NoteWrit
                 target,
                 metadata: None,
                 work_id: None,
+                keyed: None,
             };
             let scoped = SCAN_CTX.scope(ctx, write_note_spec(spec));
             let written = match &sink {

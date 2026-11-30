@@ -94,7 +94,7 @@ pub use issue::{
     ChangeEvent, IssueChange, IssueDirRecord, IssueFull, IssueInput, IssueQuery, IssueStatus,
     IssueStore, OBJECT_TYPE as ISSUE_TYPE, StatusReason,
 };
-pub use key::{KeyRef, KeyStore, object_key_ref};
+pub use key::{KeyRef, KeyStore, object_key_ref, validate_key};
 pub use ls::{PathEntry, PathKind};
 pub use merge::{Conflict, MergeReport, Outcome, RefOutcome, Side};
 pub use note::{

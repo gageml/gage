@@ -17,15 +17,17 @@
 //! `scan().sessions().hwm(key)`, `scan().notes().hwm(key)`, and
 //! `scan().attachments().hwm(key)` read every live scan's watermarks
 //! through the `scan_watermark` table and pair each object with its
-//! high-water mark under the key: for a session or a note the
-//! largest mark whose commit is on the object's commit chain, for an
-//! attachment the largest mark at its current digest, or 0 with
-//! none. `unseen(key)` on each query is the derived form: the
+//! high-water mark under the key: for a session the largest mark
+//! whose commit is on the session's commit chain, for a note the mark
+//! at its current commit, for an attachment the largest mark at its
+//! current digest, or 0 with none. `unseen(key)` on each query is the derived form: the
 //! sessions with `hwm < line_count` paired with the unseen line
-//! range, and the notes and attachments with `hwm == 0`. A commit
-//! that is not on the chain, such as a later commit of the same
-//! object, is never consulted; an attachment whose files changed has
-//! a new digest and so no mark.
+//! range, and the notes and attachments with `hwm == 0`. A session
+//! commit that is not on the chain, such as a later commit of the
+//! same session, is never consulted. A note that was edited or
+//! replaced has a new commit and so no mark, and an attachment whose
+//! files changed has a new digest and so no mark: each is unseen
+//! again.
 //!
 //! `carry_forward_notes(key)` links into this scan every note whose
 //! work id is `key` and whose target is one of the scan's
@@ -347,7 +349,7 @@ async fn do_sessions_hwm(q: SessionsHwm) -> Result<Result<Vec<Value>, Error>, Vm
         .iter()
         .map(|s| (s.id.as_str(), Some(s.commit.as_str())))
         .collect();
-    let marks = hwm(&ctx, &key, &with_commit).await?;
+    let marks = hwm(&ctx, &key, &with_commit, Versions::Chain).await?;
     let mut out = Vec::with_capacity(sessions.len());
     for (s, hwm) in sessions.into_iter().zip(marks) {
         let value = match q.shape {
@@ -429,7 +431,7 @@ async fn do_notes_hwm(q: NotesHwm) -> Result<Result<Vec<Value>, Error>, VmError>
         .iter()
         .map(|n| (n.id.as_str(), n.commit.as_deref()))
         .collect();
-    let marks = hwm(&ctx, &key, &with_commit).await?;
+    let marks = hwm(&ctx, &key, &with_commit, Versions::Exact).await?;
     let mut out = Vec::with_capacity(notes.len());
     for (n, hwm) in notes.into_iter().zip(marks) {
         let value = match q.shape {
@@ -564,14 +566,26 @@ async fn digest_hwm(
     Ok(out)
 }
 
+/// Which recorded versions of an object a high-water mark counts.
+#[derive(Clone, Copy)]
+enum Versions {
+    /// A mark at any commit on the object's chain: a session, whose
+    /// mark is a line count that an earlier commit's lines still hold
+    Chain,
+    /// A mark at the object's own commit: a note, whose mark says the
+    /// whole note was read and so says nothing of a later version
+    Exact,
+}
+
 /// The high-water mark under `key` of each object given as
 /// `(id, commit)`, in order: the largest mark recorded by any live
-/// scan at a commit on the object's chain, or 0 with none. An object
+/// scan at a version `versions` admits, or 0 with none. An object
 /// with no commit, such as a note this scan wrote, is 0.
 async fn hwm(
     ctx: &ScanContext,
     key: &str,
     objects: &[(&str, Option<&str>)],
+    versions: Versions,
 ) -> Result<Vec<i64>, VmError> {
     if ctx.invalidate {
         tracing::info!(key, "hwm ignores watermarks: scan invalidates prior work");
@@ -595,10 +609,13 @@ async fn hwm(
         };
         let hwm = match marks.get(*id) {
             Some(recorded) => {
-                let chain: HashSet<String> = chain(&store, commit)?.into_iter().collect();
+                let admitted: HashSet<String> = match versions {
+                    Versions::Chain => chain(&store, commit)?.into_iter().collect(),
+                    Versions::Exact => HashSet::from([(*commit).to_string()]),
+                };
                 recorded
                     .iter()
-                    .filter(|(sha, _)| chain.contains(sha))
+                    .filter(|(sha, _)| admitted.contains(sha))
                     .map(|(_, mark)| *mark)
                     .max()
                     .unwrap_or(0)

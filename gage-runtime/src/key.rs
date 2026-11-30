@@ -1,12 +1,28 @@
 //! The storage form of the keys a scanner gives. A work id (watermark
 //! and carry-forward) is a path component and a table value, colon
-//! joined. An object key (issue and attachment) is projected to a ref under
-//! `refs/gage/1/key/<type>/`, so a tuple is `/`-joined and the store
-//! applies git's ref rules plus the lowercase rule at the write.
+//! joined. An object key (issue, attachment, and note) follows git's
+//! ref rules plus the lowercase rule, and a tuple is `/`-joined. The
+//! key of an issue or an attachment is projected to a ref under
+//! `refs/gage/1/key/<type>/`, and the store applies the rules at the
+//! write. A note's key has the same form and no ref; the note writer
+//! applies the rules.
+//!
+//! [`KeyPolicy`] is what a write does with its key, shared by
+//! `write_issue` and `write_note`.
 
 use crate::error::Error;
 use crate::value::value_to_json;
 use rune::runtime::Value;
+
+/// What a keyed write does when an object under its key exists. A
+/// write with no policy has no key and always inserts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyPolicy {
+    /// Record this write as the existing object's next commit
+    Replace,
+    /// Write nothing and return the existing object
+    Once,
+}
 
 /// A work id in storage form: a string as given, or a tuple of strings
 /// and integers colon-joined. Non-empty and no `/`.

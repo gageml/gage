@@ -7,7 +7,7 @@ pub const SCANNER = #{
     name: "parent",
     description: "Test scanner that requires the child test scanner",
     version: "1.0.0",
-    api: 1,
+    api: 2,
     hidden: true,
     requires: ["test/child"],
     tasks: #{

@@ -148,7 +148,7 @@ pub const SCANNER = #{
     name: "general",
     description: "General findings",
     version: "0.1.0",
-    api: 1,
+    api: 2,
     // ...
 };
 ```

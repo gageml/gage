@@ -1672,6 +1672,7 @@ mod tests {
                 target,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap()
     }

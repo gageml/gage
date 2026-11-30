@@ -2003,6 +2003,7 @@ mod tests {
                     target: None,
                     metadata: None,
                     work_id: None,
+                    key: None,
                 })
                 .unwrap();
             shas.push(
@@ -2185,6 +2186,7 @@ mod tests {
                     target: None,
                     metadata: None,
                     work_id: None,
+                    key: None,
                 })
                 .unwrap()
         };
@@ -2303,6 +2305,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap()
     }
@@ -2524,6 +2527,7 @@ mod tests {
                 target: Some(&format!("note:{note}")),
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
         // A scan that linked the note and is deleted

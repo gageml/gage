@@ -1,4 +1,4 @@
-api 1
+api 2
 agent.rs: #[rune(constructor)] Assistant
 agent.rs: #[rune(constructor)] Other
 agent.rs: #[rune(constructor)] ParseError
@@ -410,10 +410,12 @@ issue.rs: #[rune(skip)] statuses
 issue.rs: #[rune(skip)] title
 issue.rs: #[rune::function(instance)] fn evidence
 issue.rs: #[rune::function(instance)] fn issues
-issue.rs: #[rune::function(instance)] fn key
 issue.rs: #[rune::function(instance)] fn name
 issue.rs: #[rune::function(instance)] fn once
+issue.rs: #[rune::function(instance)] fn once_keyed
 issue.rs: #[rune::function(instance)] fn pending
+issue.rs: #[rune::function(instance)] fn replace
+issue.rs: #[rune::function(instance)] fn replace_keyed
 issue.rs: #[rune::function(instance)] fn status
 issue.rs: #[rune::function(protocol = DEBUG_FMT)] fn debug
 issue.rs: let mut m = Module::with_crate("gage")?;
@@ -422,9 +424,11 @@ issue.rs: m.associated_function(&Protocol::INTO_FUTURE, |w: IssueWrite| async mo
 issue.rs: m.function("write_issue", write_issue).build()?;
 issue.rs: m.function_meta(Issue::debug)?;
 issue.rs: m.function_meta(IssueWrite::evidence)?;
-issue.rs: m.function_meta(IssueWrite::key)?;
 issue.rs: m.function_meta(IssueWrite::once)?;
+issue.rs: m.function_meta(IssueWrite::once_keyed)?;
 issue.rs: m.function_meta(IssueWrite::pending)?;
+issue.rs: m.function_meta(IssueWrite::replace)?;
+issue.rs: m.function_meta(IssueWrite::replace_keyed)?;
 issue.rs: m.function_meta(IssuesQuery::name)?;
 issue.rs: m.function_meta(IssuesQuery::status)?;
 issue.rs: m.function_meta(Scan::issues)?;
@@ -450,6 +454,7 @@ log.rs: m.function("__write", __write).build()?;
 note.rs: #[rune(get)] pub author
 note.rs: #[rune(get)] pub created
 note.rs: #[rune(get)] pub id
+note.rs: #[rune(get)] pub key
 note.rs: #[rune(get)] pub metadata
 note.rs: #[rune(get)] pub name
 note.rs: #[rune(get)] pub target
@@ -459,8 +464,10 @@ note.rs: #[rune(item = ::gage)] pub struct Note
 note.rs: #[rune(item = ::gage)] pub struct NoteWrite
 note.rs: #[rune(item = ::gage)] pub struct NotesQuery
 note.rs: #[rune(skip)] carry_forward
+note.rs: #[rune(skip)] key
 note.rs: #[rune(skip)] metadata
 note.rs: #[rune(skip)] name
+note.rs: #[rune(skip)] policy
 note.rs: #[rune(skip)] pub
 note.rs: #[rune(skip)] pub
 note.rs: #[rune(skip)] pub
@@ -473,6 +480,10 @@ note.rs: #[rune::function(instance)] fn name
 note.rs: #[rune::function(instance)] fn names
 note.rs: #[rune::function(instance)] fn names
 note.rs: #[rune::function(instance)] fn notes
+note.rs: #[rune::function(instance)] fn once
+note.rs: #[rune::function(instance)] fn once_keyed
+note.rs: #[rune::function(instance)] fn replace
+note.rs: #[rune::function(instance)] fn replace_keyed
 note.rs: #[rune::function(instance)] fn target
 note.rs: #[rune::function(protocol = DEBUG_FMT)] fn debug
 note.rs: let mut m = Module::with_crate("gage")?;
@@ -485,6 +496,10 @@ note.rs: m.function_meta(FilteredNotesQuery::names)?;
 note.rs: m.function_meta(Note::debug)?;
 note.rs: m.function_meta(NoteWrite::carry_forward)?;
 note.rs: m.function_meta(NoteWrite::metadata)?;
+note.rs: m.function_meta(NoteWrite::once)?;
+note.rs: m.function_meta(NoteWrite::once_keyed)?;
+note.rs: m.function_meta(NoteWrite::replace)?;
+note.rs: m.function_meta(NoteWrite::replace_keyed)?;
 note.rs: m.function_meta(NoteWrite::target)?;
 note.rs: m.function_meta(NotesQuery::name)?;
 note.rs: m.function_meta(NotesQuery::names)?;

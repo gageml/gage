@@ -197,6 +197,7 @@ fn populate(
                     target: target.as_ref().map(|(t, _)| t.as_str()),
                     metadata: None,
                     work_id: None,
+                    key: None,
                 })
             })
             .map_err(|e| e.to_string())?;

@@ -10,6 +10,16 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 
 ### Breaking changes
 
+- `write_issue(..).key(key)` is removed. A scanner now names what the write does
+  with an existing issue: `.replace()` and `.once()` use the issue's name as the
+  key, and `.replace_keyed(key)` and `.once_keyed(key)` take the key. A write
+  with none of these always adds an issue. `.once()` no longer needs a key
+- The scanner API level is 2, and Gage no longer runs a scanner written for
+  level 1. Run `gage scanner upgrade` for installed scanners, and set `api: 2`
+  in your own
+- A note that was edited or replaced is unseen again by a task that had
+  watermarked it. A watermark on a note counted for every later version of the
+  note
 - Gage no longer includes scanners. Scanners are installed from the
   [gage-scanners](https://github.com/gageml/gage-scanners) repository with
   `gage scanner install`, and `gage init` offers to install them. An installed
@@ -40,6 +50,12 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 
 ### Enhancements
 
+- `write_note` has `.replace()`, `.once()`, `.replace_keyed(key)`, and
+  `.once_keyed(key)`. A replacing write becomes the next version of the note an
+  earlier scan wrote, and a once write leaves that note in place. The default
+  key is the note's name, target, and author
+- The `note` table has a `key` column, and a `Note` in a scanner has a `key`
+  field
 - `gage scanner` manages scanners: `list`, `search`, `show`, `install`,
   `uninstall`, and `upgrade`. `gage scanner search` shows the scanners that can
   be installed, and `gage scanner list --outdated` shows the installed scanners

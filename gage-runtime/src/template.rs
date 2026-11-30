@@ -204,6 +204,7 @@ mod tests {
             target,
             metadata: rune::to_value(Object::new()).unwrap(),
             created: 7,
+            key: None,
             commit: None,
         }
     }

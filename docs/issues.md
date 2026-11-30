@@ -62,8 +62,22 @@ Like notes, every issue records an `author`, and a plain write always inserts.
 The runtime sets `task:<scanner>:<task>` on issues a scanner task writes and
 `user:<username>` on issues a person writes. See [Notes](/notes#authors).
 
-A scanner that wants a single issue to represent a condition across scans
-gives the write a _key_. A later write under the same key replaces the live
-issue instead of adding a second one. A write marked _once_ happens only when
-no issue under the key exists in any status, so closing the issue keeps it
-closed on later scans.
+A scanner that wants a single issue to represent a condition across scans asks
+for it at the write:
+
+- `.replace()` replaces the live issue that an earlier write left instead of
+  adding a second one.
+- `.once()` writes the issue only when none exists in any status, so closing the
+  issue keeps it closed on later scans.
+
+Both find the earlier issue by a _key_. The default key is the issue's name,
+which must then be lowercase and have no spaces. `.replace_keyed(key)` and
+`.once_keyed(key)` use a key that the scanner gives, such as one for each
+session. At most one live issue holds a key.
+
+```rust (rune)
+write_issue("session-retention", title, description).once().await?;
+```
+
+Notes have the same four methods. See
+[Replacing a note](/notes#replacing-a-note).

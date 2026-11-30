@@ -468,6 +468,7 @@ mod tests {
                     target: None,
                     metadata: None,
                     work_id: None,
+                    key: None,
                 })
                 .unwrap();
             assert!(store.wrote.get());
@@ -621,6 +622,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
         drop(store);
@@ -745,6 +747,7 @@ mod tests {
                     target: None,
                     metadata: None,
                     work_id: None,
+                    key: None,
                 })
                 .unwrap()
         };
@@ -802,6 +805,7 @@ mod tests {
             target: Some(&format!("note:{their_note}")),
             metadata: None,
             work_id: None,
+            key: None,
         });
         assert!(
             matches!(&refused, Err(StoreError::StoredRemoteWrite(name)) if name == "acme"),
@@ -835,6 +839,7 @@ mod tests {
             target: None,
             metadata: None,
             work_id: None,
+            key: None,
         });
         assert!(refused(created.unwrap_err()));
         assert!(refused(remote.delete_object(&their_note).unwrap_err()));

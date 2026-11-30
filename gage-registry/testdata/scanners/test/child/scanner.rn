@@ -6,7 +6,7 @@ pub const SCANNER = #{
     name: "child",
     description: "Test scanner that the parent test scanner requires",
     version: "1.0.0",
-    api: 1,
+    api: 2,
     hidden: true,
     tasks: #{
         note_sessions: #{ notes: #{ writes: ["child"] } },

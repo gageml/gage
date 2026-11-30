@@ -2,22 +2,38 @@ use gage::{scan, write_issue};
 
 pub const SCANNER = #{
     name: "replace-issue",
-    description: "Issues with an identity key",
+    description: "Replace or keep an issue that an earlier scan wrote",
     tasks: #{ main: #{} },
 };
 
 pub async fn main() {
-    write_issue("named-example", "Example issue re-opened by name", "")
-        .key("named-example")
+    // The default key is the issue name: one issue named
+    // "named-example", replaced by each scan
+    write_issue("named-example", "Example issue replaced by name", "")
+        .replace()
         .await?;
 
+    // A key of the scanner's own: one issue per session. A key is a
+    // path, so it cannot extend another key: "a/b" and "a" cannot
+    // both be keys, and a default key is the issue's name
     for s in scan().sessions().await {
         write_issue(
             "keyed-example",
-            format!("Example issue re-opened by key for {}", s.id),
+            format!("Example issue replaced by key for {}", s.id),
             "",
         )
-        .key(("keyed", s.id))
+        .replace_keyed(("replace-issue-example", "session", s.id))
         .await?;
     }
+
+    // Written by the first scan and kept by every later one, closed
+    // or not
+    write_issue("once-example", "Example issue written once", "")
+        .once()
+        .await?;
+
+    // The same, under a key of the scanner's own
+    write_issue("once-keyed-example", "Example issue written once by key", "")
+        .once_keyed(("replace-issue-example", "once"))
+        .await?;
 }

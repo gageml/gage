@@ -831,6 +831,7 @@ mod tests {
                     target: None,
                     metadata: None,
                     work_id: None,
+                    key: None,
                 })
                 .unwrap();
             let issues = IssueStore::from(&*store);
@@ -1711,7 +1712,7 @@ mod tests {
         );
         let note_cols = strings(&ctx, &sql.replace("'session'", "'note'")).await;
         assert_eq!(note_cols.first().map(String::as_str), Some("id"));
-        assert_eq!(note_cols.last().map(String::as_str), Some("work_id"));
+        assert_eq!(note_cols.last().map(String::as_str), Some("key"));
     }
 
     /// The `_link` tables list the store's link files with both
@@ -1763,6 +1764,7 @@ mod tests {
                     target: Some(&url),
                     metadata: None,
                     work_id: None,
+                    key: None,
                 })
                 .unwrap();
             let issues = IssueStore::from(&*store);

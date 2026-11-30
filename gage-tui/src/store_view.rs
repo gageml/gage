@@ -1223,6 +1223,7 @@ mod tests {
                     target: None,
                     metadata: None,
                     work_id: None,
+                    key: None,
                 })
                 .unwrap();
             last = last.max(id);
@@ -1263,6 +1264,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
 
@@ -1397,6 +1399,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
         let gone = notes
@@ -1407,6 +1410,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
         notes.delete(&gone).unwrap();
@@ -1652,6 +1656,7 @@ mod tests {
                         target: None,
                         metadata: None,
                         work_id: None,
+                        key: None,
                     })
                     .unwrap()
             })

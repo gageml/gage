@@ -20,12 +20,12 @@ use crate::DefSource;
 /// can name or call raises it by one: an item added to, removed from,
 /// or renamed in the Rune context, or a field of `SCANNER` whose
 /// meaning changes.
-pub const API_LEVEL: u32 = 1;
+pub const API_LEVEL: u32 = 2;
 
 /// The oldest scanner API level this build still runs. A change that
 /// breaks scanners written for an earlier level raises it to
 /// [`API_LEVEL`].
-pub const API_LEVEL_OLDEST: u32 = 1;
+pub const API_LEVEL_OLDEST: u32 = 2;
 
 /// Why a scanner's declared API level does not suit this build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

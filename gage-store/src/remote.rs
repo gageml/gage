@@ -1281,6 +1281,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
         let ref_name = format!("{OBJECT_REFS}{id}");
@@ -1317,6 +1318,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
         let ref_name = format!("{OBJECT_REFS}{id}");
@@ -1356,6 +1358,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
         let set = PushSet {
@@ -1382,6 +1385,7 @@ mod tests {
                 target: None,
                 metadata: None,
                 work_id: None,
+                key: None,
             })
             .unwrap();
         let ref_name = format!("{OBJECT_REFS}{id}");
