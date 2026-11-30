@@ -14,7 +14,7 @@ gage-codex = { path = "../gage-codex" }
 gage-core = { path = "../gage-core" }
 gage-pi = { path = "../gage-pi" }
 gage-session = { path = "../gage-session" }
-rune = { git = "https://github.com/gar1t/rune.git", branch = "gage" }
+rune = { git = "https://github.com/gar1t/rune.git", branch = "gage-0.15" }
 rust-embed = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }

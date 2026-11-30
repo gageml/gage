@@ -2231,6 +2231,15 @@ dependencies = [
 
 [[package]]
 name = "fluent-uri"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17c704e9dbe1ddd863da1e6ff3567795087b1eb201ce80d8fa81162e1516500d"
+dependencies = [
+ "bitflags 1.3.2",
+]
+
+[[package]]
+name = "fluent-uri"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc74ac4d8359ae70623506d512209619e5cf8f347124910440dbc221714b328e"
@@ -3683,15 +3692,15 @@ dependencies = [
 
 [[package]]
 name = "lsp-types"
-version = "0.95.1"
+version = "0.97.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e34d33a8e9b006cd3fc4fe69a921affa097bae4bb65f76271f4644f9a334365"
+checksum = "53353550a17c04ac46c585feb189c2db82154fc84b79c7a66c96c2c644f66071"
 dependencies = [
  "bitflags 1.3.2",
+ "fluent-uri 0.1.4",
  "serde",
  "serde_json",
  "serde_repr",
- "url",
 ]
 
 [[package]]
@@ -3835,9 +3844,9 @@ checksum = "2195bf6aa996a481483b29d62a7663eed3fe39600c460e323f8ff41e90bdd89b"
 
 [[package]]
 name = "musli"
-version = "0.0.149"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7d1824ac6e17853c4eabc4d952122aecc1454c0e22bbfd3a44f43c1a46c1af3"
+checksum = "303c96ae1ca1fdc937b7bbb2a28962b86d0d4cf222dc9d43a04577b9de83a359"
 dependencies = [
  "loom",
  "musli-core",
@@ -3847,22 +3856,22 @@ dependencies = [
 
 [[package]]
 name = "musli-core"
-version = "0.1.4"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89a1338c2da9f8cbf8b60c4e3edaab4eb0809d52fc2d7f69ac4da58d9050953"
+checksum = "c9e8da97945b523d00a291dd4a9f17a354ac578115b1311076b9cff7884a1cd1"
 dependencies = [
  "musli-macros",
 ]
 
 [[package]]
 name = "musli-macros"
-version = "0.1.4"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff6dea70dccfc68fd441c128bdaf31c454542676f750f095465640367fd94118"
+checksum = "1d6d16a24fc5b6aaa15f87855d82618cb22526f7fc9cf99c45c000fedd5a5a7f"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -4652,9 +4661,9 @@ dependencies = [
 
 [[package]]
 name = "rand"
-version = "0.10.1"
+version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2e8e8bcc7961af1fdac401278c6a831614941f6164ee3bf4ce61b7edb162207"
+checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
 dependencies = [
  "chacha20",
  "getrandom 0.4.2",
@@ -4858,7 +4867,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "558f3855529c0a7e78a48e409fa653456e55f1b167eab4109c16a255b7727e3f"
 dependencies = [
  "ahash",
- "fluent-uri",
+ "fluent-uri 0.4.1",
  "getrandom 0.3.4",
  "hashbrown 0.17.1",
  "itoa",
@@ -4922,7 +4931,7 @@ dependencies = [
  "http-body-util",
  "pastey",
  "pin-project-lite",
- "rand 0.10.1",
+ "rand 0.10.4",
  "rmcp-macros",
  "schemars",
  "serde",
@@ -4981,11 +4990,11 @@ dependencies = [
 
 [[package]]
 name = "rune"
-version = "0.14.0"
-source = "git+https://github.com/gar1t/rune.git?branch=gage#7f7ed96302179966827506ce42adaeb7397aa5e4"
+version = "0.15.0"
+source = "git+https://github.com/gar1t/rune.git?branch=gage-0.15#c80dceb0e1673f2c82ef470d1fcc0bda1b118031"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "codespan-reporting",
  "futures-core",
  "futures-util",
@@ -4994,6 +5003,7 @@ dependencies = [
  "linked-hash-map",
  "lsp-types",
  "musli",
+ "musli-core",
  "once_cell",
  "percent-encoding",
  "pin-project",
@@ -5011,19 +5021,19 @@ dependencies = [
  "serde",
  "serde-hashkey",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "syntect",
  "syntree",
  "tokio",
- "toml 0.9.12+spec-1.1.0",
+ "toml 1.2.3+spec-1.1.0",
  "unicode-ident",
  "url",
 ]
 
 [[package]]
 name = "rune-alloc"
-version = "0.14.0"
-source = "git+https://github.com/gar1t/rune.git?branch=gage#7f7ed96302179966827506ce42adaeb7397aa5e4"
+version = "0.15.0"
+source = "git+https://github.com/gar1t/rune.git?branch=gage-0.15#c80dceb0e1673f2c82ef470d1fcc0bda1b118031"
 dependencies = [
  "ahash",
  "musli-core",
@@ -5034,19 +5044,20 @@ dependencies = [
 
 [[package]]
 name = "rune-alloc-macros"
-version = "0.14.0"
-source = "git+https://github.com/gar1t/rune.git?branch=gage#7f7ed96302179966827506ce42adaeb7397aa5e4"
+version = "0.15.0"
+source = "git+https://github.com/gar1t/rune.git?branch=gage-0.15#c80dceb0e1673f2c82ef470d1fcc0bda1b118031"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.9",
 ]
 
 [[package]]
 name = "rune-core"
-version = "0.14.0"
-source = "git+https://github.com/gar1t/rune.git?branch=gage#7f7ed96302179966827506ce42adaeb7397aa5e4"
+version = "0.15.0"
+source = "git+https://github.com/gar1t/rune.git?branch=gage-0.15#c80dceb0e1673f2c82ef470d1fcc0bda1b118031"
 dependencies = [
+ "musli-core",
  "rune-alloc",
  "serde",
  "twox-hash",
@@ -5054,41 +5065,41 @@ dependencies = [
 
 [[package]]
 name = "rune-macros"
-version = "0.14.0"
-source = "git+https://github.com/gar1t/rune.git?branch=gage#7f7ed96302179966827506ce42adaeb7397aa5e4"
+version = "0.15.0"
+source = "git+https://github.com/gar1t/rune.git?branch=gage-0.15#c80dceb0e1673f2c82ef470d1fcc0bda1b118031"
 dependencies = [
  "proc-macro2",
  "quote",
  "rune-core",
- "syn 2.0.117",
+ "syn 3.0.9",
 ]
 
 [[package]]
 name = "rune-modules"
-version = "0.14.0"
-source = "git+https://github.com/gar1t/rune.git?branch=gage#7f7ed96302179966827506ce42adaeb7397aa5e4"
+version = "0.15.0"
+source = "git+https://github.com/gar1t/rune.git?branch=gage-0.15#c80dceb0e1673f2c82ef470d1fcc0bda1b118031"
 dependencies = [
- "rand 0.9.4",
+ "rand 0.10.4",
  "rune",
  "tokio",
 ]
 
 [[package]]
 name = "rune-tracing"
-version = "0.14.0"
-source = "git+https://github.com/gar1t/rune.git?branch=gage#7f7ed96302179966827506ce42adaeb7397aa5e4"
+version = "0.15.0"
+source = "git+https://github.com/gar1t/rune.git?branch=gage-0.15#c80dceb0e1673f2c82ef470d1fcc0bda1b118031"
 dependencies = [
  "rune-tracing-macros",
 ]
 
 [[package]]
 name = "rune-tracing-macros"
-version = "0.14.0"
-source = "git+https://github.com/gar1t/rune.git?branch=gage#7f7ed96302179966827506ce42adaeb7397aa5e4"
+version = "0.15.0"
+source = "git+https://github.com/gar1t/rune.git?branch=gage-0.15#c80dceb0e1673f2c82ef470d1fcc0bda1b118031"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -5409,9 +5420,9 @@ dependencies = [
 
 [[package]]
 name = "serde_spanned"
-version = "1.1.1"
+version = "1.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6662b5879511e06e8999a8a235d848113e942c9124f211511b16466ee2995f26"
+checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
 ]
@@ -5753,9 +5764,9 @@ dependencies = [
 
 [[package]]
 name = "syntree"
-version = "0.18.0"
+version = "0.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00c99c9cda412afe293a6b962af651b4594161ba88c1affe7ef66459ea040a06"
+checksum = "0b11f3c4647db2a806205e16755a70d5c2faa0c84d06de50454282fee7fea944"
 
 [[package]]
 name = "tabled"
@@ -6225,17 +6236,17 @@ dependencies = [
 
 [[package]]
 name = "toml"
-version = "0.9.12+spec-1.1.0"
+version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf92845e79fc2e2def6a5d828f0801e29a2f8acc037becc5ab08595c7d5e9863"
+checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
 dependencies = [
  "indexmap",
  "serde_core",
- "serde_spanned 1.1.1",
- "toml_datetime 0.7.5+spec-1.1.0",
+ "serde_spanned 1.1.3",
+ "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
  "toml_writer",
- "winnow 0.7.15",
+ "winnow 1.0.3",
 ]
 
 [[package]]
@@ -6249,9 +6260,9 @@ dependencies = [
 
 [[package]]
 name = "toml_datetime"
-version = "0.7.5+spec-1.1.0"
+version = "1.1.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92e1cfed4a3038bc5a127e35a2d360f145e1f4b971b551a2ba5fd7aedf7e1347"
+checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
 dependencies = [
  "serde_core",
 ]
@@ -6272,9 +6283,9 @@ dependencies = [
 
 [[package]]
 name = "toml_parser"
-version = "1.1.2+spec-1.1.0"
+version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2abe9b86193656635d2411dc43050282ca48aa31c2451210f4202550afb7526"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow 1.0.3",
 ]
@@ -6287,9 +6298,9 @@ checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
 name = "toml_writer"
-version = "1.1.1+spec-1.1.0"
+version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "756daf9b1013ebe47a8776667b466417e2d4c5679d441c26230efd9ef78692db"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"
@@ -6520,7 +6531,6 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
- "serde_derive",
 ]
 
 [[package]]

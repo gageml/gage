@@ -19,7 +19,6 @@
 //! `::log::info` is the macro's registered path.
 
 use rune::macros::FormatArgs;
-use rune::parse::Parser;
 use rune::{ContextError, Module};
 
 use crate::{Level, OUTPUT_SINK, Output, send};
@@ -33,8 +32,7 @@ pub(crate) fn module() -> Result<Module, ContextError> {
     for level in Level::ALL {
         let name = level.as_str();
         m.macro_([name], move |cx, stream| {
-            let mut p = Parser::from_token_stream(stream, cx.input_span());
-            let args = p.parse_all::<FormatArgs>()?;
+            let args = FormatArgs::parse(cx, stream)?;
             let expanded = args.expand(cx)?;
             let lit = cx.lit(name)?;
             Ok(rune::macros::quote!(::log::__write(#lit, #expanded)).into_token_stream(cx)?)

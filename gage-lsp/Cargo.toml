@@ -11,7 +11,7 @@ path = "src/main.rs"
 anyhow = "1"
 gage-log = { path = "../gage-log" }
 gage-runtime = { path = "../gage-runtime" }
-rune = { git = "https://github.com/gar1t/rune.git", branch = "gage", features = ["languageserver"] }
+rune = { git = "https://github.com/gar1t/rune.git", branch = "gage-0.15", features = ["languageserver"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
 [lints]

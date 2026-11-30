@@ -13,7 +13,7 @@ gage-runtime = { path = "../gage-runtime" }
 gage-session = { path = "../gage-session" }
 gage-store = { path = "../gage-store" }
 regex = { workspace = true }
-rune = { git = "https://github.com/gar1t/rune.git", branch = "gage" }
+rune = { git = "https://github.com/gar1t/rune.git", branch = "gage-0.15" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "macros"] }

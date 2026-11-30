@@ -16,7 +16,7 @@ gage-store = { path = "../gage-store" }
 libc = "0.2"
 serde = { workspace = true }
 serde_json = { workspace = true }
-rune = { git = "https://github.com/gar1t/rune.git", branch = "gage" }
+rune = { git = "https://github.com/gar1t/rune.git", branch = "gage-0.15" }
 tokio = { workspace = true, features = ["rt", "sync", "macros"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
