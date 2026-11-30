@@ -57,6 +57,27 @@ named `<kind>[finding]`, and the `findings` scanner reads every note matching
 
 `gage note show --doc` prints a note's doc.
 
+## Value and metadata
+
+A scanner gives `write_note` a note's _value_ and, with `.metadata(..)`, its
+_metadata_. Each is made of JSON values only: `json::Null`, booleans, numbers,
+strings, lists, and objects. Metadata is an object. A scanner that reads the
+note gets back what was written.
+
+Gage converts nothing in a value or in metadata. A write that holds any other
+value, such as a `DateTime`, `Some`, `None`, or a tuple, fails with an error
+that names where the value is. The scanner converts such a value before the
+write:
+
+```rust (rune)
+write_note("last-message", msg.timestamp.to_rfc3339())
+    .metadata(#{ model: msg.model().unwrap_or(json::Null) })
+    .await?;
+```
+
+A scanner that needs the date again builds it from the string with
+`DateTime::from_rfc3339`.
+
 ## Authors
 
 Every note records an `author`, the identity of its writer. Nothing constrains

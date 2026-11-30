@@ -8,7 +8,15 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 
 ## [unreleased]
 
-Pending changes.
+### Breaking changes
+
+- `write_note` no longer converts a `DateTime` in a note's value or metadata to
+  a string. A note's value and metadata now hold only `json::Null`, booleans,
+  numbers, strings, lists, and objects, and a write that holds anything else
+  fails with an error that names the value. This includes `DateTime`,
+  `Duration`, `Some`, `None`, tuples, and `()`. Convert the value before the
+  write: store a date with `to_rfc3339()`, store what is inside a `Some`, and
+  store `json::Null` in place of `None`
 
 ## [0.7.0]
 

@@ -38,15 +38,17 @@
 //! `.unseen(key)` on either query read the notes' watermarks under
 //! `key`; see `crate::validate`.
 //!
-//! A `DateTime` value, as a note value or inside metadata, is stored
-//! as its RFC 3339 string.
+//! A note's value and its metadata hold only `json::Null`, booleans,
+//! numbers, strings, lists, and objects. The write converts nothing
+//! and rejects any other value, so a read returns what was written.
 
 use std::fs;
 use std::io;
 
-use crate::datetime::DateTime;
+use crate::datetime::{DateTime, Duration};
 use crate::error::Error;
-use crate::value::{json_to_value, value_to_json};
+use crate::json::Null;
+use crate::value::json_to_value;
 use datafusion::arrow::array::{Array, StringArray, TimestampMillisecondArray};
 use gage_core::datetime::now_ms;
 use gage_core::uuid::new_uuid;
@@ -557,52 +559,130 @@ pub(crate) async fn write_note_spec(spec: NoteSpec) -> Result<Result<WrittenNote
     }))
 }
 
-/// A string is stored as text, a `DateTime` as its RFC 3339 string,
-/// anything else as JSON.
+/// A string is stored as text, anything else as JSON.
 fn note_value(v: &Value) -> Result<NoteValue, Error> {
     if let Ok(s) = v.borrow_string_ref() {
         return Ok(NoteValue::Text(s.to_string()));
     }
-    if let Ok(dt) = v.borrow_ref::<DateTime>() {
-        return Ok(NoteValue::Text(dt.to_rfc3339()));
-    }
-    let json =
-        json_value(v).map_err(|e| Error::Args(format!("value could not be serialized: {e}")))?;
+    let json = plain_json(v).map_err(|r| r.into_error("value"))?;
     Ok(NoteValue::Json(json))
 }
 
 fn metadata_json(v: &Value) -> Result<serde_json::Value, Error> {
-    let json =
-        json_value(v).map_err(|e| Error::Args(format!("metadata could not be serialized: {e}")))?;
+    let json = plain_json(v).map_err(|r| r.into_error("metadata"))?;
     if !json.is_object() {
         return Err(Error::Args("metadata must be an object".into()));
     }
     Ok(json)
 }
 
-/// Encode a value as JSON with a `DateTime` as its RFC 3339 string,
-/// at the top or anywhere inside an object or list. Everything else
-/// is [`value_to_json`]'s encoding.
-fn json_value(v: &Value) -> Result<serde_json::Value, String> {
-    if let Ok(dt) = v.borrow_ref::<DateTime>() {
-        return Ok(serde_json::Value::String(dt.to_rfc3339()));
+/// The JSON of a note's value or metadata. The value is made only of
+/// `json::Null`, booleans, numbers, strings, lists, and objects, at
+/// any depth. Nothing is converted: JSON has no form for any other
+/// type, so a read could not return one as it was written.
+fn plain_json(v: &Value) -> Result<serde_json::Value, Rejected> {
+    if v.borrow_ref::<Null>().is_ok() {
+        return Ok(serde_json::Value::Null);
+    }
+    if let Ok(b) = v.as_bool() {
+        return Ok(serde_json::Value::Bool(b));
+    }
+    if let Ok(i) = v.as_integer::<i64>() {
+        return Ok(serde_json::Value::from(i));
+    }
+    if let Ok(u) = v.as_integer::<u64>() {
+        return Ok(serde_json::Value::from(u));
+    }
+    if let Ok(f) = v.as_float() {
+        return Ok(serde_json::Value::from(f));
+    }
+    if let Ok(s) = v.borrow_string_ref() {
+        return Ok(serde_json::Value::String(s.to_string()));
+    }
+    if let Ok(list) = v.borrow_ref::<RuneVec>() {
+        let mut out = Vec::with_capacity(list.len());
+        for (i, val) in list.iter().enumerate() {
+            out.push(plain_json(val).map_err(|r| r.at_index(i))?);
+        }
+        return Ok(serde_json::Value::Array(out));
     }
     if let Ok(obj) = v.borrow_ref::<Object>() {
         let mut map = serde_json::Map::with_capacity(obj.len());
         for (k, val) in obj.iter() {
-            map.insert(k.as_str().to_owned(), json_value(val)?);
+            let json = plain_json(val).map_err(|r| r.at_key(k.as_str()))?;
+            map.insert(k.as_str().to_owned(), json);
         }
         return Ok(serde_json::Value::Object(map));
     }
-    if let Ok(list) = v.borrow_ref::<RuneVec>() {
-        let mut out = Vec::with_capacity(list.len());
-        for val in list.iter() {
-            out.push(json_value(val)?);
-        }
-        return Ok(serde_json::Value::Array(out));
-    }
-    value_to_json(v)
+    Err(Rejected::new(v))
 }
+
+/// A value a note cannot store, with its place in the value or the
+/// metadata and what the scanner stores in its place.
+struct Rejected {
+    /// The place below the root, as `.key` and `[index]` steps
+    path: String,
+    what: String,
+    fix: &'static str,
+}
+
+impl Rejected {
+    fn new(v: &Value) -> Self {
+        let (what, fix) = if v.borrow_ref::<DateTime>().is_ok() {
+            (
+                "a `DateTime`".to_owned(),
+                "store the string from `to_rfc3339()`",
+            )
+        } else if v.borrow_ref::<Duration>().is_ok() {
+            (
+                "a `Duration`".to_owned(),
+                "store a number, such as `as_millis()`",
+            )
+        } else if let Ok(option) = v.borrow_ref::<Option<Value>>() {
+            match option.as_ref() {
+                Some(_) => ("`Some`".to_owned(), "store the value inside it"),
+                None => ("`None`".to_owned(), ABSENT_FIX),
+            }
+        } else if v.into_unit().is_ok() {
+            ("`()`".to_owned(), ABSENT_FIX)
+        } else if v.borrow_tuple_ref().is_ok() {
+            ("a tuple".to_owned(), "store a list")
+        } else {
+            let ty = v.type_info().to_string();
+            let ty = ty.strip_prefix("::").unwrap_or(&ty);
+            (
+                format!("a `{ty}` value"),
+                "store `json::Null`, a boolean, a number, a string, a list, or an object",
+            )
+        };
+        Rejected {
+            path: String::new(),
+            what,
+            fix,
+        }
+    }
+
+    fn at_key(mut self, key: &str) -> Self {
+        self.path = format!(".{key}{}", self.path);
+        self
+    }
+
+    fn at_index(mut self, index: usize) -> Self {
+        self.path = format!("[{index}]{}", self.path);
+        self
+    }
+
+    /// The error for a value under `root`, which is `value` or
+    /// `metadata`.
+    fn into_error(self, root: &str) -> Error {
+        let Rejected { path, what, fix } = self;
+        Error::Args(format!(
+            "{root}{path} is {what}, which a note cannot store: {fix}"
+        ))
+    }
+}
+
+const ABSENT_FIX: &str = "store `json::Null` or leave it out";
 
 /// The value of `scan().notes()`: the scan's own notes, read when
 /// awaited. It has no argument, so its await is the list itself.
@@ -881,5 +961,180 @@ mod tests {
         )]
         let id: String = rune::from_value(output).unwrap();
         assert_eq!(id, "att-1");
+    }
+
+    /// A note's value holds each JSON kind at each nesting, and the
+    /// read path returns a value equal to the one written.
+    #[test]
+    fn a_note_value_stores_each_json_kind_and_reads_it_back() {
+        let cases = nested(&KINDS);
+        let mut vm = vm(&script(cases.iter().map(|(expr, _)| expr.as_str())));
+        for (item, (expr, json)) in made(&mut vm).iter().zip(&cases) {
+            let expected: serde_json::Value = serde_json::from_str(json).unwrap();
+            let read = match note_value(item) {
+                Ok(NoteValue::Text(text)) => {
+                    assert_eq!(serde_json::Value::String(text.clone()), expected, "{expr}");
+                    rune::to_value(text).unwrap()
+                }
+                Ok(NoteValue::Json(stored)) => {
+                    assert_eq!(stored, expected, "{expr}");
+                    json_to_value(&stored)
+                }
+                Err(e) => panic!("{expr}: {e:?}"),
+            };
+            assert!(same(&mut vm, item, &read), "{expr} reads back changed");
+        }
+    }
+
+    /// A note's metadata holds each JSON kind at each nesting under a
+    /// key, and the read path returns a value equal to the one written.
+    #[test]
+    fn note_metadata_stores_each_json_kind_and_reads_it_back() {
+        let cases: Vec<(String, String)> = nested(&KINDS)
+            .into_iter()
+            .map(|(expr, json)| (format!("#{{ v: {expr} }}"), format!(r#"{{"v":{json}}}"#)))
+            .collect();
+        let mut vm = vm(&script(cases.iter().map(|(expr, _)| expr.as_str())));
+        for (item, (expr, json)) in made(&mut vm).iter().zip(&cases) {
+            let expected: serde_json::Value = serde_json::from_str(json).unwrap();
+            let stored = match metadata_json(item) {
+                Ok(stored) => stored,
+                Err(e) => panic!("{expr}: {e:?}"),
+            };
+            assert_eq!(stored, expected, "{expr}");
+            let read = json_to_value(&stored);
+            assert!(same(&mut vm, item, &read), "{expr} reads back changed");
+        }
+    }
+
+    /// A note's value rejects every value that is not a JSON kind,
+    /// wherever it is nested, and the error names the place.
+    #[test]
+    fn a_note_value_rejects_a_value_that_is_not_a_json_kind() {
+        for (expr, what) in REJECTED {
+            let mut vm = vm(&script(
+                PLACES.iter().map(|(place, _)| place.replace('X', expr)),
+            ));
+            for (item, (place, path)) in made(&mut vm).iter().zip(PLACES) {
+                let Err(Error::Args(message)) = note_value(item) else {
+                    panic!("{expr} in {place} is stored");
+                };
+                let opening = format!("value{path} is {what}, which a note cannot store: ");
+                assert!(
+                    message.starts_with(&opening),
+                    "{expr} in {place}: {message}"
+                );
+            }
+        }
+    }
+
+    /// Metadata rejects the same values, and the error's place starts
+    /// at the metadata.
+    #[test]
+    fn note_metadata_rejects_a_value_that_is_not_a_json_kind() {
+        for (expr, what) in REJECTED {
+            let mut vm =
+                vm(&script(PLACES.iter().map(|(place, _)| {
+                    format!("#{{ v: {} }}", place.replace('X', expr))
+                })));
+            for (item, (place, path)) in made(&mut vm).iter().zip(PLACES) {
+                let Err(Error::Args(message)) = metadata_json(item) else {
+                    panic!("{expr} in {place} is stored");
+                };
+                let opening = format!("metadata.v{path} is {what}, which a note cannot store: ");
+                assert!(
+                    message.starts_with(&opening),
+                    "{expr} in {place}: {message}"
+                );
+            }
+        }
+    }
+
+    /// The error for a `DateTime` says what to store in its place.
+    #[test]
+    fn a_rejected_datetime_names_the_conversion() {
+        let mut vm = vm(&script(["#{ at: DateTime::from_millis(0) }"]));
+        let Err(Error::Args(message)) = metadata_json(&made(&mut vm)[0]) else {
+            panic!("a DateTime is stored");
+        };
+        assert_eq!(
+            message,
+            "metadata.at is a `DateTime`, which a note cannot store: \
+             store the string from `to_rfc3339()`"
+        );
+    }
+
+    /// Each JSON kind as a script expression and the JSON it stores.
+    const KINDS: [(&str, &str); 9] = [
+        ("json::Null", "null"),
+        ("true", "true"),
+        ("7", "7"),
+        ("-3", "-3"),
+        ("1.5", "1.5"),
+        (r#""s""#, r#""s""#),
+        ("[]", "[]"),
+        ("[1, [2]]", "[1,[2]]"),
+        ("#{}", "{}"),
+    ];
+
+    /// Each value that is not a JSON kind, as a script expression and
+    /// the name the error gives it. `message` is a `Message`.
+    const REJECTED: [(&str, &str); 7] = [
+        ("DateTime::from_millis(0)", "a `DateTime`"),
+        ("Duration::seconds(1)", "a `Duration`"),
+        ("Some(1)", "`Some`"),
+        ("None", "`None`"),
+        ("(1, 2)", "a tuple"),
+        ("()", "`()`"),
+        ("message", "a `Message` value"),
+    ];
+
+    /// Each nesting of a value `X` as a script expression and the
+    /// place of `X` in it.
+    const PLACES: [(&str, &str); 5] = [
+        ("X", ""),
+        ("[X]", "[0]"),
+        ("#{ k: X }", ".k"),
+        ("#{ k: [1, X] }", ".k[1]"),
+        ("[#{ k: X }]", "[0].k"),
+    ];
+
+    /// Every kind in every place, with the JSON each stores.
+    fn nested(kinds: &[(&str, &str)]) -> Vec<(String, String)> {
+        let json_places = ["X", "[X]", r#"{"k":X}"#, r#"{"k":[1,X]}"#, r#"[{"k":X}]"#];
+        let mut cases = Vec::new();
+        for (expr, json) in kinds {
+            for ((place, _), json_place) in PLACES.iter().zip(json_places) {
+                cases.push((place.replace('X', expr), json_place.replace('X', json)));
+            }
+        }
+        cases
+    }
+
+    /// A script whose `make` returns the expressions as one list and
+    /// whose `same` compares two values.
+    fn script<S: AsRef<str>>(exprs: impl IntoIterator<Item = S>) -> String {
+        let items: Vec<String> = exprs.into_iter().map(|e| e.as_ref().to_owned()).collect();
+        format!(
+            "use gage::{{DateTime, Duration}};\n\
+             pub fn make(message) {{ [{}] }}\n\
+             pub fn same(a, b) {{ a == b }}\n",
+            items.join(", ")
+        )
+    }
+
+    fn made(vm: &mut Vm) -> Vec<Value> {
+        let message = crate::row::Message {
+            inner: Object::new(),
+            object: std::sync::OnceLock::new(),
+        };
+        let output = vm.call(["make"], (message,)).unwrap();
+        let list = output.borrow_ref::<RuneVec>().unwrap();
+        list.iter().cloned().collect()
+    }
+
+    fn same(vm: &mut Vm, a: &Value, b: &Value) -> bool {
+        let output = vm.call(["same"], (a.clone(), b.clone())).unwrap();
+        output.as_bool().unwrap()
     }
 }

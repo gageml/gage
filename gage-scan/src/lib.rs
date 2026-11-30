@@ -7009,15 +7009,16 @@ mod tests {
             pub async fn a() {
                 let now = DateTime::from_millis(1_700_000_000_000);
                 for s in scan().sessions().await {
-                    write_note("a", now).target(s).await?;
+                    write_note("a", now.to_rfc3339()).target(s).await?;
                 }
             }
 
             pub async fn b() {
                 let notes = scan().notes().name("a").await?;
                 let none = scan().notes().names(["nobody"]).await?;
+                let at = DateTime::from_millis(0).to_rfc3339();
                 write_note("b", notes.len())
-                    .metadata(#{ at: DateTime::from_millis(0), none: none.len(), first: notes[0].name })
+                    .metadata(#{ at, none: none.len(), first: notes[0].name })
                     .await?;
             }
             "#,
@@ -7076,7 +7077,7 @@ mod tests {
         assert_eq!(
             a.value,
             gage_store::NoteValue::Text("2023-11-14T22:13:20+00:00".into()),
-            "a DateTime value is stored as its RFC 3339 string"
+            "the string a scanner makes of a DateTime is stored as written"
         );
         assert_eq!(
             a.target.as_deref(),
@@ -7091,7 +7092,7 @@ mod tests {
                 "none": 0,
                 "first": "a"
             })),
-            "a DateTime inside metadata is stored as its RFC 3339 string"
+            "metadata is stored as written"
         );
     }
 }
