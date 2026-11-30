@@ -50,8 +50,8 @@ ways:
 
 The skill arguments may include `--description <TEXT>`: free text that states
 what to publish, for whom, and for what use. Read the description as the user's
-request and use it to decide the sessions, groups, filters, and segments that
-the arguments do not already name. `--description` is not an option of any
+request and use it to decide the sessions, filters, and segments that the
+arguments do not already name. `--description` is not an option of any
 `gage publish` subcommand; do not pass it on.
 
 The other arguments are `gage publish init` options, `--share` options, and
@@ -73,23 +73,21 @@ it reads the native Pi sessions.
 select id, title from session order by modified desc limit 20
 ```
 
-### Filter groups
+### Filters
 
-Filters remove content from a published session. Each filter lists the groups it
-belongs to, and `gage publish init --group <GROUP>` runs every filter in a
-group. Groups describe the audience or the use of a published session:
+Filters remove content from a published session. `gage publish init
+--list-filters` lists every filter with its description. `--filter <NAME>`
+applies one filter and is repeatable.
 
-- `public` - Anyone in the world
-- `trusted` - Only designated users
-- `reading` - A narrative for reading; harness bookkeeping is left out
+A filter whose name starts with `llm-` contributes redaction instructions that
+a model applies to the text of the session. Every other filter runs without a
+model.
 
-`gage publish init --list-filters` lists every filter with its groups and
-description. `--filter <NAME>` adds one filter to those the groups select. A
-filter's params are overridden in place, as
-`--filter 'pii#{ prompt: "Watch for street addresses." }'`.
+A filter's params are overridden in place, as
+`--filter 'llm-pii#{ prompt: "Watch for street addresses." }'`.
 
-There is no default group. Ask the user which groups or filters apply when they
-have not said.
+There is no default filter. Ask the user which filters apply when they have not
+said.
 
 ### Shares
 
@@ -102,7 +100,7 @@ When the user wants published sessions in a share, or the skill arguments
 include `--share <SHARE>`:
 
 - Run `gage publish init -y --for-share <SHARE> <SESSION>` so the share's
-  filters are selected. `--filter` and `--group` add to them.
+  filters are selected. `--filter` adds to them.
 - Pass `--share <SHARE>` to `gage publish apply` for each session. Apply checks
   the definition against the share's filters before writing, then adds the
   published session to the share. `--share` is repeatable.

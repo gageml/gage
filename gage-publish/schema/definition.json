@@ -6,13 +6,7 @@
   "required": ["session"],
   "properties": {
     "session": {"type": "string"},
-    "init": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "groups": {"type": "array", "items": {"type": "string"}}
-      }
-    },
+    "init": {"type": "object"},
     "title": {
       "type": ["array", "null"],
       "prefixItems": [{"type": "string", "minLength": 1}, {"type": "string"}],

@@ -35,8 +35,8 @@ use gage_store::{
 };
 
 pub use definition::{
-    Allow, FilterEntry, InitArgs, Problem, PublishDefinition, Segment, TextEntry, TitleEntry,
-    format_lines, parse_lines,
+    Allow, FilterEntry, Problem, PublishDefinition, Segment, TextEntry, TitleEntry, format_lines,
+    parse_lines,
 };
 pub use derive::{Built, Candidate, Instance, InstanceKind, Span};
 pub use filter::{FilterOutput, instructions_markdown};
@@ -246,9 +246,8 @@ impl<'a> Publisher<'a> {
         filters: &[FilterEntry],
         segments: &[String],
         author: &str,
-        init: &InitArgs,
     ) -> Result<PublishInit, PublishError> {
-        self.stage(original, new_uuid(), filters, segments, author, init)
+        self.stage(original, new_uuid(), filters, segments, author)
             .await
     }
 
@@ -265,11 +264,9 @@ impl<'a> Publisher<'a> {
         filters: &[FilterEntry],
         segments: &[String],
         author: &str,
-        init: &InitArgs,
     ) -> Result<PublishInit, PublishError> {
         let id = derived_id(&original.id, filters, segments);
-        self.stage(original, id, filters, segments, author, init)
-            .await
+        self.stage(original, id, filters, segments, author).await
     }
 
     /// The state of the session a derived publish of `original` under
@@ -333,10 +330,8 @@ impl<'a> Publisher<'a> {
         filters: &[FilterEntry],
         segments: &[String],
         author: &str,
-        init: &InitArgs,
     ) -> Result<PublishInit, PublishError> {
         let mut definition = PublishDefinition::new(&original.id, filters);
-        definition.init = init.clone();
         for description in segments {
             definition.push_segment(description, &[], author);
         }

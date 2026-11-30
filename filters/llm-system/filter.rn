@@ -1,0 +1,15 @@
+use gage::{Template, params, publish};
+
+pub const FILTER = #{
+    name: "llm-system",
+    version: "1.0.0",
+    description: "Remove paths, hosts, and other system details a model finds in text",
+    params: #{ prompt: #{ value: "", description: "Additional instructions" } },
+    tasks: #{ system: #{} },
+};
+
+pub async fn system() {
+    let t = Template::new(include_str!("redact-prompt.md.j2"))?;
+    let redact_prompt = t.render(#{ prompt: params().prompt });
+    publish().agent_redact(redact_prompt);
+}

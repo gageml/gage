@@ -263,11 +263,19 @@ mod tests {
     #[tokio::test]
     async fn the_shipped_filters_run_and_contribute_what_they_declare() {
         let registry = builtin_registry();
-        let entries: Vec<FilterEntry> =
-            ["gitleaks", "harness", "language", "pii", "secret", "system"]
-                .into_iter()
-                .map(entry)
-                .collect();
+        let entries: Vec<FilterEntry> = [
+            "gitleaks",
+            "harness",
+            "llm-language",
+            "llm-pii",
+            "llm-secret",
+            "llm-system",
+            "pii",
+            "system",
+        ]
+        .into_iter()
+        .map(entry)
+        .collect();
         let outputs = run_filters(&registry, &entries).await.unwrap();
         let by_name = |name: &str| {
             &outputs
@@ -286,7 +294,7 @@ mod tests {
         );
         assert_eq!(harness.spans, [(TypedSet::HarnessRecord, Reason::Scope)]);
         assert!(harness.instructions.is_empty());
-        let language = by_name("language");
+        let language = by_name("llm-language");
         assert!(language.instructions[0].starts_with("Identify language"));
         let pii = by_name("pii");
         assert_eq!(pii.values, [(TypedSet::Pii, Reason::Pii)]);
@@ -296,22 +304,30 @@ mod tests {
             pii.patterns[0].0.matches("mail a@b.co"),
             [("email", "a@b.co")]
         );
+        assert!(pii.instructions.is_empty());
+        let llm_pii = by_name("llm-pii");
+        assert!(llm_pii.values.is_empty() && llm_pii.patterns.is_empty());
+        assert!(llm_pii.instructions[0].starts_with("Remove anything whose disclosure"));
         let gitleaks = by_name("gitleaks");
         assert!(gitleaks.patterns[0].0.len() > 200);
         assert!(gitleaks.instructions.is_empty());
-        let secret = by_name("secret");
+        let secret = by_name("llm-secret");
         assert!(secret.patterns.is_empty());
         assert!(secret.instructions[0].starts_with("Remove every credential"));
         let system = by_name("system");
         assert_eq!(system.values, [(TypedSet::System, Reason::System)]);
         assert_eq!(system.literals, [(TypedSet::System, Reason::System)]);
+        assert!(system.instructions.is_empty());
+        let llm_system = by_name("llm-system");
+        assert!(llm_system.values.is_empty() && llm_system.literals.is_empty());
+        assert!(llm_system.instructions[0].starts_with("Remove anything in text"));
         let markdown = instructions_markdown(&outputs);
         assert!(
-            markdown.starts_with("### `language`\n\nIdentify language"),
+            markdown.starts_with("### `llm-language`\n\nIdentify language"),
             "{markdown}"
         );
         assert!(!markdown.contains("harness"), "{markdown}");
-        assert!(markdown.contains("\n\n### `pii`\n\n"), "{markdown}");
+        assert!(markdown.contains("\n\n### `llm-pii`\n\n"), "{markdown}");
     }
 
     /// A param the definition records reaches the task through
@@ -322,7 +338,7 @@ mod tests {
         let mut params = serde_json::Map::new();
         params.insert("prompt".into(), "Watch for street addresses.".into());
         let entries = [FilterEntry {
-            name: "pii".into(),
+            name: "llm-pii".into(),
             params: Some(params),
         }];
         let outputs = run_filters(&registry, &entries).await.unwrap();
@@ -331,7 +347,7 @@ mod tests {
             instructions.ends_with("\n\nWatch for street addresses."),
             "{instructions}"
         );
-        let plain = run_filters(&registry, &[entry("pii")]).await.unwrap();
+        let plain = run_filters(&registry, &[entry("llm-pii")]).await.unwrap();
         assert!(
             !plain[0].contribution.instructions[0].ends_with("\n"),
             "an empty prompt leaves no trailing blank"

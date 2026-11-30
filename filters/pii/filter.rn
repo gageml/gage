@@ -1,11 +1,9 @@
-use gage::{Template, filter::{Literal, Reason, Value}, params, publish};
+use gage::{filter::{Literal, Reason, Value}, publish};
 
 pub const FILTER = #{
     name: "pii",
-    version: "1.0.0",
-    description: "Remove personally identifiable information",
-    groups: ["public"],
-    params: #{ prompt: #{ value: "", description: "Additional instructions" } },
+    version: "2.0.0",
+    description: "Remove recorded personal details and text that matches PII patterns",
     tasks: #{ pii: #{} },
 };
 
@@ -17,12 +15,9 @@ const PATTERNS = #{
 };
 
 pub async fn pii() {
-    let t = Template::new(include_str!("redact-prompt.md.j2"))?;
-    let redact_prompt = t.render(#{ prompt: params().prompt });
     publish()
         .remove_values(Value::pii(), Reason::Pii)
         .literal_redact(Literal::pii(), Reason::Pii)
-        .pattern_redact(PATTERNS, Reason::Pii)
-        .agent_redact(redact_prompt);
+        .pattern_redact(PATTERNS, Reason::Pii);
     // Also support `.pattern_redact_no_mark(patterns, reason)`
 }

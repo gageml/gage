@@ -5,7 +5,6 @@ pub const FILTER = #{
     version: "1.0.0",
     generation: 1,
     description: "Remove secrets that match gitleaks rules",
-    groups: ["public", "trusted"],
     tasks: #{ secrets: #{} },
 };
 

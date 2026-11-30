@@ -1,0 +1,15 @@
+use gage::{Template, params, publish};
+
+pub const FILTER = #{
+    name: "llm-pii",
+    version: "1.0.0",
+    description: "Remove personally identifiable information a model finds in text",
+    params: #{ prompt: #{ value: "", description: "Additional instructions" } },
+    tasks: #{ pii: #{} },
+};
+
+pub async fn pii() {
+    let t = Template::new(include_str!("redact-prompt.md.j2"))?;
+    let redact_prompt = t.render(#{ prompt: params().prompt });
+    publish().agent_redact(redact_prompt);
+}

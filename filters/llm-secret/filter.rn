@@ -1,10 +1,9 @@
 use gage::{Template, params, publish};
 
 pub const FILTER = #{
-    name: "secret",
-    version: "2.0.0",
-    description: "Remove passwords, API keys, and other secrets",
-    groups: ["public", "trusted"],
+    name: "llm-secret",
+    version: "1.0.0",
+    description: "Remove passwords, API keys, and other secrets a model finds in text",
     params: #{ prompt: #{ value: "", description: "Additional instructions" } },
     tasks: #{ secrets: #{} },
 };

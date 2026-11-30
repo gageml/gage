@@ -17,6 +17,22 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   `Duration`, `Some`, `None`, tuples, and `()`. Convert the value before the
   write: store a date with `to_rfc3339()`, store what is inside a `Some`, and
   store `json::Null` in place of `None`
+- Publish filter groups are removed. `gage publish`, `gage publish init`, and
+  `gage share add` no longer take `--group`, and `--list-filters` no longer
+  shows a groups column. Name each filter with `--filter`, or with `--filters`
+  for a share. A filter file that still declares `groups` loads, and the field
+  is ignored
+- A publish filter that contributes instructions for a model is named with the
+  `llm-` prefix, and no other filter contributes them. `secret` is now
+  `llm-secret` and `language` is now `llm-language`. `pii` and `system` are
+  each split in two: `pii` and `system` keep the removals that run without a
+  model, at version 2.0.0 and without the `prompt` param, and `llm-pii` and
+  `llm-system` hold the model instructions. A share that requires `secret` or
+  `language` needs its filters edited with `gage share edit --filters`, and a
+  `[filters.secret]`, `[filters.pii]`, or `[filters.system]` table in the
+  config that sets `prompt` moves to the `llm-` name. `gage publish --batch`
+  derives a session's published ID from the filter names, so a session
+  published before under a renamed filter is written under a new ID
 
 ## [0.7.0]
 

@@ -20,7 +20,7 @@ use serde_json as json;
 
 use crate::DefSource;
 use crate::scanner::{
-    ParseError, Problem, apply_params, const_field, discover_project_dirs, expr_str, expr_str_vec,
+    ParseError, Problem, apply_params, const_field, discover_project_dirs, expr_str,
     extract_embedded, field_key, function_name, parse_object_repr, parse_params_def, problem,
     render_problems, resolve_params, walk_rn_files,
 };
@@ -94,9 +94,6 @@ pub struct FilterDef {
     /// records it, and a batch publish replaces a published session
     /// whose recorded generation is lower.
     pub generation: u32,
-    /// Group memberships declared via `FILTER.groups`; `-g --group`
-    /// selects by any group name
-    pub groups: Vec<String>,
     pub tasks: BTreeMap<String, FilterTaskDef>,
     /// Defects in the `FILTER` declaration, in source order. A def
     /// with problems is not fit to compile.
@@ -131,7 +128,6 @@ impl fmt::Debug for FilterDef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FilterDef")
             .field("name", &self.name)
-            .field("groups", &self.groups)
             .field("path", &self.path)
             .finish()
     }
@@ -328,26 +324,6 @@ impl FilterRegistry {
         defs.sort_by(|a, b| a.name.cmp(&b.name));
         defs
     }
-
-    /// Filters declaring membership in `group`, sorted by name.
-    pub fn group_members(&self, group: &str) -> Vec<&FilterDef> {
-        self.list()
-            .into_iter()
-            .filter(|d| d.groups.iter().any(|g| g == group))
-            .collect()
-    }
-
-    /// Every group any filter declares, sorted.
-    pub fn groups(&self) -> Vec<&str> {
-        let mut groups: Vec<&str> = self
-            .list()
-            .into_iter()
-            .flat_map(|d| d.groups.iter().map(String::as_str))
-            .collect();
-        groups.sort_unstable();
-        groups.dedup();
-        groups
-    }
 }
 
 fn parse_filter(source: &str, embed_key: &str, path: &Path) -> Result<FilterDef, ParseError> {
@@ -357,7 +333,6 @@ fn parse_filter(source: &str, embed_key: &str, path: &Path) -> Result<FilterDef,
     let mut description = None;
     let mut version = String::new();
     let mut generation = 0;
-    let mut groups: Vec<String> = Vec::new();
     let mut tasks_obj: Option<&ast::ExprObject> = None;
     let mut problems: Vec<Problem> = Vec::new();
 
@@ -394,7 +369,6 @@ fn parse_filter(source: &str, embed_key: &str, path: &Path) -> Result<FilterDef,
                         "FILTER field 'generation' must be a non-negative integer",
                     )),
                 },
-                Some("groups") => groups = expr_str_vec(source, expr),
                 Some("tasks") => match expr {
                     ast::Expr::Object(obj) => tasks_obj = Some(obj),
                     _ => problems.push(problem(expr, "FILTER field 'tasks' must be an object")),
@@ -417,7 +391,6 @@ fn parse_filter(source: &str, embed_key: &str, path: &Path) -> Result<FilterDef,
         description: description.unwrap_or_default(),
         version,
         generation,
-        groups,
         tasks,
         problems,
         ast: file,
@@ -486,6 +459,7 @@ fn parse_tasks(
 mod tests {
     use super::*;
 
+    /// A `groups` field, which an earlier build read, is ignored.
     #[test]
     fn parse_filter_reads_the_declaration_and_defaults_each_call() {
         let source = r#"
@@ -507,7 +481,6 @@ pub const FILTER = #{
         assert_eq!(def.description, "Remove demo content");
         assert_eq!(def.version, "1.2.0");
         assert_eq!(def.generation, 3);
-        assert_eq!(def.groups, ["public", "trusted"]);
         assert_eq!(def.tasks["demo-task"].call, "demo_task");
         assert_eq!(def.tasks["other"].call, "run_other");
         let params = resolve_params(&def.params_def()).unwrap();
@@ -616,28 +589,22 @@ unknown = 1
         );
     }
 
-    fn write_filter(dir: &Path, subdir: &str, name: &str, groups: &str) {
+    fn write_filter(dir: &Path, subdir: &str, name: &str) {
         let bundle = dir.join(subdir);
         std::fs::create_dir_all(&bundle).unwrap();
-        let source = format!(
-            "pub const FILTER = #{{ name: \"{name}\", description: \"{subdir}\", groups: {groups} }};\n"
-        );
+        let source =
+            format!("pub const FILTER = #{{ name: \"{name}\", description: \"{subdir}\" }};\n");
         std::fs::write(bundle.join("filter.rn"), source).unwrap();
     }
 
     #[test]
-    fn load_from_roots_shadows_by_precedence_and_lists_groups() {
+    fn load_from_roots_shadows_by_precedence() {
         let tmp = tempfile::tempdir().unwrap();
         let builtin = tmp.path().join("builtin");
         let user = tmp.path().join("user");
-        write_filter(&builtin, "shared", "shared", "[\"public\"]");
-        write_filter(
-            &builtin,
-            "only-builtin",
-            "only-builtin",
-            "[\"public\", \"reading\"]",
-        );
-        write_filter(&user, "shared-user", "shared", "[\"trusted\"]");
+        write_filter(&builtin, "shared", "shared");
+        write_filter(&builtin, "only-builtin", "only-builtin");
+        write_filter(&user, "shared-user", "shared");
         std::fs::write(user.join("broken.rn"), "not valid rune!!!").unwrap();
         std::fs::write(
             user.join("scanner.rn"),
@@ -649,13 +616,6 @@ unknown = 1
         assert_eq!(reg.get_def("shared").unwrap().description, "shared-user");
         assert_eq!(reg.names(), ["only-builtin", "shared"]);
         assert!(reg.is_known("only-builtin") && !reg.is_known("nope"));
-        assert_eq!(reg.groups(), ["public", "reading", "trusted"]);
-        let public: Vec<&str> = reg
-            .group_members("public")
-            .iter()
-            .map(|d| d.name.as_str())
-            .collect();
-        assert_eq!(public, ["only-builtin"]);
         let errors: Vec<PathBuf> = reg.parse_errors().map(|(p, _)| p.to_path_buf()).collect();
         assert_eq!(errors, [user.join("broken.rn")]);
         assert!(!Path::new(&reg.get_def("only-builtin").unwrap().embed_key).is_absolute());

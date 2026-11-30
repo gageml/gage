@@ -1,8 +1,8 @@
 //! The publish definition, `publish/<id>/publish.jsonc`: what the
-//! staged session is derived from. The original session, the
-//! arguments `init` was given, the title the published session takes,
-//! the filters with their params, the segments, every text redaction
-//! with its author, and the literals a filter may not record again.
+//! staged session is derived from. The original session, the title
+//! the published session takes, the filters with their params, the
+//! segments, every text redaction with its author, and the literals a
+//! filter may not record again.
 //! It may hold the redacted literals, because it is instructions and
 //! is never committed. The file is edited by hand, so it is JSON with
 //! comments and trailing commas, written with the annotations an
@@ -224,15 +224,6 @@ impl From<Allow> for AllowRepr {
     }
 }
 
-/// What `init` was given, kept for the record. The publish does not
-/// read it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InitArgs {
-    /// The filter groups that selected the filters
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub groups: Vec<String>,
-}
-
 /// The title the published session takes, set by an entry the driver
 /// adds after the session's last line. Recorded as `[text, author]`.
 /// A row written by hand may leave the author out, `[text]`; the
@@ -272,8 +263,6 @@ pub struct PublishDefinition {
     /// The id of the original session
     pub session: String,
     #[serde(default)]
-    pub init: InitArgs,
-    #[serde(default)]
     pub title: Option<TitleEntry>,
     #[serde(default)]
     pub filters: Vec<FilterEntry>,
@@ -289,7 +278,6 @@ impl PublishDefinition {
     pub fn new(session: &str, filters: &[FilterEntry]) -> Self {
         Self {
             session: session.to_string(),
-            init: InitArgs::default(),
             title: None,
             filters: filters.to_vec(),
             segments: Vec::new(),
@@ -362,7 +350,6 @@ impl PublishDefinition {
         }
         Ok(Self {
             session: head.session,
-            init: head.init,
             title: head.title,
             filters,
             segments,
@@ -500,11 +487,6 @@ impl PublishDefinition {
             ));
         }
         out.push_str("\n\n");
-        out.push_str(INIT_COMMENT);
-        out.push_str(&format!(
-            "  \"init\": {},\n\n",
-            serde_json::to_string(&self.init).expect("init args are a JSON object")
-        ));
         out.push_str(TITLE_COMMENT);
         let title_row = match &self.title {
             Some(t) => row(&json!([t.text, t.author])),
@@ -545,8 +527,6 @@ impl fmt::Display for Problem {
 #[derive(Deserialize)]
 struct Head {
     session: String,
-    #[serde(default)]
-    init: InitArgs,
     #[serde(default)]
     title: Option<TitleEntry>,
 }
@@ -787,9 +767,6 @@ const HEADER: &str = "\
 // edit made elsewhere.
 ";
 
-const INIT_COMMENT: &str = "  // Recorded by init. Not read by publish.
-";
-
 const TITLE_COMMENT: &str = "  // [text, author]: the title the published session takes, set by an
   // entry added after its last line. null keeps the title the content
   // yields. A row without an author, [text], takes the author of the
@@ -892,9 +869,6 @@ mod tests {
                 filter_with("language", json!({ "strict": true })),
             ],
         );
-        d.init = InitArgs {
-            groups: vec!["public".into()],
-        };
         d.filters.push(filter_with(
             "system",
             json!({ "prompt": "Watch for hosts." }),
@@ -918,9 +892,6 @@ mod tests {
             "// edit made elsewhere.\n",
             "{\n",
             "  \"session\": \"abc\", // title: Fix the duck\n",
-            "\n",
-            "  // Recorded by init. Not read by publish.\n",
-            "  \"init\": {\"groups\":[\"public\"]},\n",
             "\n",
             "  // [text, author]: the title the published session takes, set by an\n",
             "  // entry added after its last line. null keeps the title the content\n",
@@ -971,7 +942,6 @@ mod tests {
         assert!(!back.is_allowed("hunter"));
         let empty = PublishDefinition::new("abc", &[]).to_jsonc_text(None);
         assert!(empty.contains("  \"session\": \"abc\",\n"), "{empty}");
-        assert!(empty.contains("  \"init\": {},\n"), "{empty}");
         assert!(empty.contains("  \"title\": null,\n"), "{empty}");
         assert!(empty.contains("  \"filters\": [],\n"), "{empty}");
         assert!(empty.contains("  \"redact\": [],\n}\n"), "{empty}");
@@ -1017,16 +987,17 @@ mod tests {
         assert_eq!(t.author, "user:b");
     }
 
-    /// The `init` record holds groups alone; a file that records any
-    /// other field there is refused, naming the field.
+    /// A file an earlier build wrote holds an `init` record of the
+    /// groups given. It reads as a file without one, and a write
+    /// leaves the record out.
     #[test]
-    fn init_refuses_a_field_other_than_groups() {
-        let err = PublishDefinition::from_jsonc(
-            r#"{"session": "abc", "init": {"groups": ["public"], "notes": "For the blog"}}"#,
+    fn an_init_record_is_read_and_dropped() {
+        let d = PublishDefinition::from_jsonc(
+            r#"{"session": "abc", "init": {"groups": ["public"]}, "filters": ["pii"]}"#,
         )
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("notes"), "{err}");
+        .unwrap();
+        assert_eq!(d, PublishDefinition::new("abc", &[filter("pii")]));
+        assert!(!d.to_jsonc_text(None).contains("\"init\""));
     }
 
     /// A missing list reads as empty, and a redaction or title without

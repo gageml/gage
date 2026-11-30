@@ -31,8 +31,7 @@ use gage_core::config::{Config, FilterConfig, gage_home};
 use gage_core::style::IdHighlighter;
 use gage_core::uuid::short_uuid;
 use gage_publish::{
-    FilterEntry, InitArgs as InitRecord, Problem, PublishError, PublishedState, Publisher, Staging,
-    TextEntry, candidate,
+    FilterEntry, Problem, PublishError, PublishedState, Publisher, Staging, TextEntry, candidate,
 };
 use gage_registry::filter::{Filter, FilterDef, FilterRegistry, filter_source};
 use gage_registry::scanner::split_scanner_spec;
@@ -103,15 +102,6 @@ pub struct PublishRunArgs {
     #[command(flatten)]
     select: SessionFilterArgs,
 
-    /// Filter group to apply (repeatable)
-    #[arg(
-        short,
-        long,
-        value_name = "GROUP",
-        long_help = format!("Filter group to apply (repeatable)\n\n{GROUP_HELP}")
-    )]
-    group: Vec<String>,
-
     /// Filter to apply (repeatable)
     #[arg(
         short,
@@ -180,11 +170,6 @@ pub struct PublishRunArgs {
     #[arg(last = true, value_name = "ARGS")]
     extra_args: Vec<String>,
 }
-
-/// The paragraph the `--group` options share.
-const GROUP_HELP: &str = "Selects every filter that lists group; see --list-filters for \
-groups each filter lists. Groups are independent: one implies nothing about another, and a \
-group not given selects nothing. A group no filter lists is an error.";
 
 #[derive(Subcommand)]
 pub enum PublishCommand {
@@ -294,23 +279,12 @@ pub struct InitArgs {
     #[command(flatten)]
     select: SessionFilterArgs,
 
-    /// Filter group to apply (repeatable)
-    #[arg(
-        short,
-        long,
-        value_name = "GROUP",
-        long_help = format!("Filter group to apply (repeatable)\n\n{GROUP_HELP}")
-    )]
-    group: Vec<String>,
-
     /// Filter to apply (repeatable)
     #[arg(
         short,
         long,
         value_name = "FILTER",
-        long_help = format!(
-            "Filter to apply (repeatable)\n\n{FILTER_HELP} A group or filter is required."
-        )
+        long_help = format!("Filter to apply (repeatable)\n\n{FILTER_HELP} A filter is required.")
     )]
     filter: Vec<String>,
 
@@ -358,8 +332,8 @@ session is linked to each share after it is written.";
 /// The paragraph `--filter` options share on what a filter argument
 /// is.
 const FILTER_HELP: &str = "A filter name; see --list-filters. A trailing #{..} overrides filter \
-params, as pii#{ prompt: \"Watch for hosts.\" }. A filter given here is added to those --group \
-selects and replaces a selected filter of the same name.";
+params, as llm-pii#{ prompt: \"Watch for hosts.\" }. A filter whose name starts with llm- \
+contributes instructions a model applies to session text.";
 
 #[derive(Args)]
 pub struct ViewArgs {
@@ -575,7 +549,6 @@ async fn publish_sessions(args: PublishRunArgs) -> Result<(), CliError> {
     }
     let registry = FilterRegistry::load();
     let config = Config::load_user().map_err(|e| fail(format!("reading config: {e}")))?;
-    check_groups("gage publish", &registry, &args.group)?;
     let specs = resolve_filter_specs("gage publish", &registry, &args.filter)?;
     let segments = args
         .segment
@@ -608,8 +581,8 @@ async fn publish_sessions(args: PublishRunArgs) -> Result<(), CliError> {
         } else {
             Vec::new()
         };
-        if !args.group.is_empty() || !specs.is_empty() {
-            select_filters(&registry, &config.filters, &args.group, &specs)?;
+        if !specs.is_empty() {
+            select_filters(&config.filters, &specs)?;
         }
         if !segments.is_empty() {
             dialog::step_list("Segments", segments.iter().map(|s| value_cell(s)))?;
@@ -662,7 +635,6 @@ async fn publish_batch(args: PublishRunArgs) -> Result<(), CliError> {
     let publisher = Publisher::new(&store, FilterRegistry::load());
     let registry = publisher.filters();
     let config = Config::load_user().map_err(|e| fail(format!("reading config: {e}")))?;
-    check_groups("gage publish", registry, &args.group)?;
     let specs = resolve_filter_specs("gage publish", registry, &args.filter)?;
     let segments = args
         .segment
@@ -691,9 +663,6 @@ async fn publish_batch(args: PublishRunArgs) -> Result<(), CliError> {
         &args.select,
     )
     .await?;
-    let record = InitRecord {
-        groups: args.group.clone(),
-    };
     let author = default_author();
 
     let mut setup: Option<PublishSetup> = None;
@@ -702,10 +671,10 @@ async fn publish_batch(args: PublishRunArgs) -> Result<(), CliError> {
             dialog::step_list("Shares", shares.iter().map(|s| short_uuid(s).to_string()))?;
         }
         originals.preview()?;
-        let filters: Vec<FilterEntry> = if args.group.is_empty() && specs.is_empty() {
+        let filters: Vec<FilterEntry> = if specs.is_empty() {
             Vec::new()
         } else {
-            select_filters(registry, &config.filters, &args.group, &specs)?
+            select_filters(&config.filters, &specs)?
                 .iter()
                 .map(FilterEntry::from_filter)
                 .collect()
@@ -738,7 +707,6 @@ async fn publish_batch(args: PublishRunArgs) -> Result<(), CliError> {
             filters: &filters,
             segments: &segments,
             author: &author,
-            record: &record,
         };
         let tally = batch
             .run(originals.into_stored(&store), !needs_model)
@@ -796,7 +764,6 @@ struct Batch<'a> {
     filters: &'a [FilterEntry],
     segments: &'a [String],
     author: &'a str,
-    record: &'a InitRecord,
 }
 
 /// What a batch publish did with the sessions it was given.
@@ -873,13 +840,7 @@ impl Batch<'_> {
             }
             let init = self
                 .publisher
-                .init_derived(
-                    &original,
-                    self.filters,
-                    self.segments,
-                    self.author,
-                    self.record,
-                )
+                .init_derived(&original, self.filters, self.segments, self.author)
                 .await
                 .map_err(|e| format!("{}: {e}", short_uuid(&original.id)))?;
             self.publisher
@@ -962,9 +923,6 @@ fn skill_args(args: &PublishRunArgs, inputs: &SkillInputs<'_>, ids: &[String]) -
     } else if let Some(source) = &args.native {
         out.extend(["--native".to_string(), source.clone()]);
     }
-    for group in &args.group {
-        out.extend(["--group".to_string(), group.clone()]);
-    }
     for spec in &args.filter {
         out.extend(["--filter".to_string(), spec.clone()]);
     }
@@ -990,61 +948,33 @@ fn usage_notice(batch: bool) -> &'static str {
     }
 }
 
-/// The filters the groups and `--filter` values select, shown as the
-/// `Groups` and `Filters` steps. With neither given, the selection
-/// fails.
+/// The filters the `--filter` values select, shown as the `Filters`
+/// step. With none given, the selection fails.
 fn select_filters<'a>(
-    registry: &'a FilterRegistry,
     config: &FilterConfig,
-    groups: &[String],
     specs: &'a [ResolvedSpec<'a>],
 ) -> Result<Vec<Filter<'a>>, DialogError> {
-    if groups.is_empty() && specs.is_empty() {
+    if specs.is_empty() {
         return Err(DialogError::Failed(
-            "A filter or group is required; see --list-filters".to_string(),
+            "A filter is required; see --list-filters".to_string(),
         ));
     }
-    if !groups.is_empty() {
-        dialog::step_list("Groups", groups.iter().cloned())?;
-    }
-    let filters = selected_filters(registry, config, groups, specs).map_err(DialogError::Failed)?;
+    let filters = selected_filters(config, specs).map_err(DialogError::Failed)?;
     dialog::step_list("Filters", filters.iter().map(|f| f.def.name.clone()))?;
     Ok(filters)
 }
 
-/// The filters `groups` select in listing order, each once, then each
-/// of `specs`, replacing a selected filter of the same name or
-/// following the rest.
+/// The filters `specs` select, in the order given.
 fn selected_filters<'a>(
-    registry: &'a FilterRegistry,
     config: &FilterConfig,
-    groups: &[String],
     specs: &'a [ResolvedSpec<'a>],
 ) -> Result<Vec<Filter<'a>>, String> {
-    let mut filters: Vec<Filter<'a>> = Vec::new();
-    for group in groups {
-        for def in registry.group_members(group) {
-            if filters.iter().any(|f| f.def.name == def.name) {
-                continue;
-            }
-            let filter =
-                Filter::from_spec(def, config, None, &def.name).map_err(|e| e.to_string())?;
-            filters.push(filter);
-        }
-    }
-    for spec in specs {
-        let filter = spec.filter(config)?;
-        match filters.iter_mut().find(|f| f.def.name == filter.def.name) {
-            Some(selected) => *selected = filter,
-            None => filters.push(filter),
-        }
-    }
-    Ok(filters)
+    specs.iter().map(|spec| spec.filter(config)).collect()
 }
 
 /// The rule clap does not express: `--batch` runs without a session
-/// to ask in, so it needs a session selection and a group, a filter,
-/// or a segment. An interactive run takes whatever is given.
+/// to ask in, so it needs a session selection and a filter or a
+/// segment. An interactive run takes whatever is given.
 fn check_run_args(args: &PublishRunArgs) -> Result<(), String> {
     if !args.batch {
         return Ok(());
@@ -1052,8 +982,8 @@ fn check_run_args(args: &PublishRunArgs) -> Result<(), String> {
     if !selects_sessions(args) {
         return Err("--batch requires a session selection".to_string());
     }
-    if args.group.is_empty() && args.filter.is_empty() && args.segment.is_empty() {
-        return Err("--batch requires a group, filter, or segment".to_string());
+    if args.filter.is_empty() && args.segment.is_empty() {
+        return Err("--batch requires a filter or segment".to_string());
     }
     Ok(())
 }
@@ -1198,11 +1128,11 @@ fn origin_cell(origin: &str, highlighter: &IdHighlighter) -> String {
 }
 
 /// Stage a publish per selected session after confirmation. The
-/// sessions, groups, and filters are resolved before the dialog opens,
+/// sessions and filters are resolved before the dialog opens,
 /// so a bad argument fails without a prompt, and a native session is
 /// added to the store only after the user confirms. The dialog
 /// previews and confirms; it prompts for nothing, so a run without a
-/// group or filter fails.
+/// filter fails.
 async fn init(args: InitArgs) -> Result<(), CliError> {
     let fail = |e: String| CliError::message(format!("gage publish init: {e}"));
     if args.list_filters {
@@ -1214,7 +1144,6 @@ async fn init(args: InitArgs) -> Result<(), CliError> {
     let publisher = Publisher::new(&store, FilterRegistry::load());
     let registry = publisher.filters();
     let config = Config::load_user().map_err(|e| fail(format!("reading config: {e}")))?;
-    check_groups("gage publish init", registry, &args.group)?;
     let mut filter_args = args.filter.clone();
     if let Some(share) = &args.for_share {
         for name in filters_for_share("gage publish init", &store, registry, share)? {
@@ -1236,9 +1165,6 @@ async fn init(args: InitArgs) -> Result<(), CliError> {
                 .map_err(|e| fail(e.to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let record = InitRecord {
-        groups: args.group.clone(),
-    };
     let originals = resolve_originals(
         &store,
         args.native.as_deref(),
@@ -1256,11 +1182,10 @@ async fn init(args: InitArgs) -> Result<(), CliError> {
     };
     dialog::run_async(title, || async {
         originals.preview()?;
-        let filters: Vec<FilterEntry> =
-            select_filters(registry, &config.filters, &args.group, &specs)?
-                .iter()
-                .map(FilterEntry::from_filter)
-                .collect();
+        let filters: Vec<FilterEntry> = select_filters(&config.filters, &specs)?
+            .iter()
+            .map(FilterEntry::from_filter)
+            .collect();
         if !segments.is_empty() {
             dialog::step_list("Segments", segments.iter().map(|s| value_cell(s)))?;
         }
@@ -1290,11 +1215,11 @@ async fn init(args: InitArgs) -> Result<(), CliError> {
                 }
                 let outcome = if args.derive_id {
                     publisher
-                        .init_derived(&record_of, &filters, &segments, &author, &record)
+                        .init_derived(&record_of, &filters, &segments, &author)
                         .await
                 } else {
                     publisher
-                        .init(&record_of, &filters, &segments, &author, &record)
+                        .init(&record_of, &filters, &segments, &author)
                         .await
                 }
                 .map_err(|e| e.to_string())?;
@@ -1361,7 +1286,7 @@ fn edit_author(explicit: Option<&str>) -> String {
 /// prints scanners, then the files that failed to parse and the
 /// declarations with problems.
 fn list_filters(registry: &FilterRegistry) {
-    let header: Vec<String> = ["Filter", "Source", "Groups", "Description"]
+    let header: Vec<String> = ["Filter", "Source", "Description"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -1424,8 +1349,8 @@ fn list_filters(registry: &FilterRegistry) {
     }
 }
 
-/// One row per filter, by name: name, where its file lives, the
-/// groups it lists (empty when it lists none), and description.
+/// One row per filter, by name: name, where its file lives, and
+/// description.
 fn filter_rows(registry: &FilterRegistry) -> Vec<Vec<String>> {
     registry
         .list()
@@ -1434,7 +1359,6 @@ fn filter_rows(registry: &FilterRegistry) -> Vec<Vec<String>> {
             vec![
                 d.name.clone(),
                 filter_source(&d.path).to_string(),
-                d.groups.join(", "),
                 d.description.clone(),
             ]
         })
@@ -1546,23 +1470,6 @@ fn resolve_shares(
         }
     }
     Ok(ids)
-}
-
-/// Every group in `groups` is one some filter lists. A group outside
-/// them is a usage error in clap's layout, since the argument accepts
-/// any text and the groups are the registry's to decide.
-pub(crate) fn check_groups(
-    command: &str,
-    registry: &FilterRegistry,
-    groups: &[String],
-) -> Result<(), CliError> {
-    let known = registry.groups();
-    for group in groups {
-        if !known.contains(&group.as_str()) {
-            return Err(CliError::invalid_value(command, "--group", group, &known));
-        }
-    }
-    Ok(())
 }
 
 /// Report what the filters found: the text redactions each recorded
@@ -2273,14 +2180,12 @@ mod tests {
             name: "gitleaks".into(),
             params: None,
         }];
-        let record = InitRecord::default();
         let batch = |segments: &'static [String], share_ids: &[String]| Batch {
             publisher: &publisher,
             shares: &share_ids.to_vec().leak()[..],
             filters: &filters,
             segments,
             author: "user:test",
-            record: &record,
         };
         let records = || originals.iter().cloned().map(Ok);
         let ids: Vec<String> = originals
@@ -2340,7 +2245,7 @@ mod tests {
             .create(
                 &ShareAttrs {
                     description: None,
-                    filters: vec!["secret".into()],
+                    filters: vec!["llm-secret".into()],
                 },
                 &[],
             )
@@ -2349,7 +2254,7 @@ mod tests {
             .run(records(), true)
             .await
             .unwrap_err();
-        assert!(err.contains("published without filter secret"), "{err}");
+        assert!(err.contains("published without filter llm-secret"), "{err}");
     }
 
     /// An unknown filter name reports as clap reports a value outside
@@ -2358,29 +2263,34 @@ mod tests {
     #[test]
     fn unknown_filter_name_is_a_usage_error_in_claps_layout() {
         let registry = registry();
-        let specs = ["secrets".to_string()];
+        let specs = ["gitleak".to_string()];
         let rendered = match resolve_filter_specs("gage publish init", &registry, &specs) {
             Err(CliError::Usage(e)) => {
                 assert_eq!(e.exit_code(), 2);
                 e.render().to_string()
             }
             Err(_) => panic!("not a usage error"),
-            Ok(_) => panic!("secrets resolved"),
+            Ok(_) => panic!("gitleak resolved"),
         };
         assert!(
-            rendered.contains("invalid value 'secrets' for '--filter <FILTER>'"),
+            rendered.contains("invalid value 'gitleak' for '--filter <FILTER>'"),
             "{rendered}"
         );
         assert!(
-            rendered
-                .contains("[possible values: gitleaks, harness, language, pii, secret, system]"),
+            rendered.contains(
+                "[possible values: gitleaks, harness, llm-language, llm-pii, llm-secret, \
+                 llm-system, pii, system]"
+            ),
             "{rendered}"
         );
         assert!(
-            rendered.contains("a similar value exists: 'secret'"),
+            rendered.contains("a similar value exists: 'gitleaks'"),
             "{rendered}"
         );
-        let specs = ["secret".to_string(), "secret#{ prompt: \"x\" }".to_string()];
+        let specs = [
+            "llm-secret".to_string(),
+            "llm-secret#{ prompt: \"x\" }".to_string(),
+        ];
         let message = match resolve_filter_specs("gage publish init", &registry, &specs) {
             Err(CliError::Exit {
                 message: Some(m), ..
@@ -2389,38 +2299,6 @@ mod tests {
             Ok(_) => panic!("a duplicate resolved"),
         };
         assert!(message.contains("given more than once"), "{message}");
-    }
-
-    /// A group no filter lists reports as clap reports a value outside
-    /// a known set, naming the argument as its help does and the
-    /// groups the filters list.
-    #[test]
-    fn unknown_group_is_a_usage_error_in_claps_layout() {
-        let registry = registry();
-        let rendered = match check_groups("gage publish init", &registry, &["everyone".into()]) {
-            Err(CliError::Usage(e)) => {
-                assert_eq!(e.exit_code(), 2);
-                e.render().to_string()
-            }
-            Err(_) => panic!("not a usage error"),
-            Ok(()) => panic!("everyone passed"),
-        };
-        assert!(
-            rendered.contains("invalid value 'everyone' for '--group <GROUP>'"),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("[possible values: public, reading, trusted]"),
-            "{rendered}"
-        );
-        assert!(matches!(
-            check_groups(
-                "gage publish init",
-                &registry,
-                &["public".into(), "reading".into()],
-            ),
-            Ok(())
-        ));
     }
 
     /// The publish commands live under `gage publish`, not `gage
@@ -2448,29 +2326,29 @@ mod tests {
             "The question",
             "--segment",
             "The reply",
-            "-g",
-            "public",
-            "--group",
-            "reading",
+            "-f",
+            "gitleaks",
+            "--filter",
+            "harness",
             "-y",
         ]);
         assert_eq!(args.sessions, ["abc", "def"]);
         assert_eq!(args.segment, ["The question", "The reply"]);
-        assert_eq!(args.group, ["public", "reading"]);
+        assert_eq!(args.filter, ["gitleaks", "harness"]);
         assert!(args.yes && !args.stored);
         assert_eq!(check_init_args(&args), Ok(()));
-        let args = init_args(&["-S", "--since", "7d", "-f", "secret"]);
+        let args = init_args(&["-S", "--since", "7d", "-f", "llm-secret"]);
         assert!(args.stored);
         assert_eq!(
             args.select.since,
             Some(std::time::Duration::from_secs(7 * 86_400))
         );
-        assert_eq!(args.filter, ["secret"]);
+        assert_eq!(args.filter, ["llm-secret"]);
         assert_eq!(check_init_args(&args), Ok(()));
         let args = init_args(&["--native", "claude:/tmp/claude", "--all"]);
         assert_eq!(args.native.as_deref(), Some("claude:/tmp/claude"));
         assert!(args.select.all);
-        let args = init_args(&["-g", "public"]);
+        let args = init_args(&["-f", "gitleaks"]);
         assert_eq!(
             check_init_args(&args),
             Err("SESSION or a selection option is required".to_string())
@@ -2636,10 +2514,8 @@ mod tests {
         let args = run_args(&[
             "abc",
             "def",
-            "-g",
-            "public",
-            "-g",
-            "reading",
+            "-f",
+            "gitleaks",
             "-f",
             "pii",
             "-t",
@@ -2654,14 +2530,13 @@ mod tests {
             "--verbose",
         ]);
         assert_eq!(args.sessions, ["abc", "def"]);
-        assert_eq!(args.group, ["public", "reading"]);
-        assert_eq!(args.filter, ["pii"]);
+        assert_eq!(args.filter, ["gitleaks", "pii"]);
         assert_eq!(args.segment, ["The question"]);
         assert_eq!(args.description.as_deref(), Some("For the blog"));
         assert_eq!(args.model.as_deref(), Some("opus"));
         assert_eq!(args.extra_args, ["--verbose"]);
         assert!(args.batch && args.yes && !args.stored);
-        let args = run_args(&["-S", "--since", "7d", "--filter", "secret"]);
+        let args = run_args(&["-S", "--since", "7d", "--filter", "llm-secret"]);
         assert!(args.stored);
         assert_eq!(
             args.select.since,
@@ -2672,7 +2547,7 @@ mod tests {
         assert!(args.select.all);
         run_args(&["--list-filters"]);
         run_args(&[]);
-        Cli::try_parse_from(["gage", "publish", "init", "-g", "public", "abc"]).unwrap();
+        Cli::try_parse_from(["gage", "publish", "init", "-f", "gitleaks", "abc"]).unwrap();
         for argv in [
             vec!["abc", "--since", "7d"],
             vec!["--native", "claude:/tmp/claude", "--stored", "abc"],
@@ -2680,6 +2555,8 @@ mod tests {
             vec!["-a", "public", "abc"],
             vec!["-A", "public", "abc"],
             vec!["-U", "reading", "abc"],
+            vec!["-g", "public", "abc"],
+            vec!["--group", "public", "abc"],
         ] {
             assert!(
                 Cli::try_parse_from([&["gage", "publish"], &argv[..]].concat()).is_err(),
@@ -2706,10 +2583,10 @@ mod tests {
             "claude:/tmp/c",
             "--since",
             "7d",
-            "-g",
-            "public",
             "-f",
-            "pii#{ prompt: \"Watch for hosts.\" }",
+            "gitleaks",
+            "-f",
+            "llm-pii#{ prompt: \"Watch for hosts.\" }",
         ]);
         let inputs = SkillInputs {
             description: Some("For the blog"),
@@ -2724,10 +2601,10 @@ mod tests {
                 "For the blog",
                 "--native",
                 "claude:/tmp/c",
-                "--group",
-                "public",
                 "--filter",
-                "pii#{ prompt: \"Watch for hosts.\" }",
+                "gitleaks",
+                "--filter",
+                "llm-pii#{ prompt: \"Watch for hosts.\" }",
                 "--segment",
                 "The question",
                 "n1",
@@ -2771,10 +2648,10 @@ mod tests {
         assert!(usage_notice(false).starts_with("You are about to start an interactive session"));
         assert!(usage_notice(true).starts_with("You are about to publish sessions"));
     }
-    /// `--batch` needs a session selection and a group, a filter, or
-    /// a segment; an interactive run needs neither.
+    /// `--batch` needs a session selection and a filter or a segment;
+    /// an interactive run needs neither.
     #[test]
-    fn batch_needs_a_selection_and_a_group_filter_or_segment() {
+    fn batch_needs_a_selection_and_a_filter_or_segment() {
         let check = |argv: &[&str]| {
             let cli = Cli::try_parse_from([&["gage", "publish"], argv].concat()).unwrap();
             let Command::Publish(PublishArgs { run_args, .. }) = cli.command else {
@@ -2783,7 +2660,6 @@ mod tests {
             check_run_args(&run_args)
         };
         assert_eq!(check(&["-b", "abc", "-f", "pii"]), Ok(()));
-        assert_eq!(check(&["-b", "abc", "-g", "public"]), Ok(()));
         assert_eq!(
             check(&["-b", "--since", "7d", "-t", "The question"]),
             Ok(())
@@ -2797,11 +2673,11 @@ mod tests {
         );
         assert_eq!(
             check(&["-b", "abc"]),
-            Err("--batch requires a group, filter, or segment".to_string())
+            Err("--batch requires a filter or segment".to_string())
         );
         assert_eq!(
             check(&["-b", "--since", "7d"]),
-            Err("--batch requires a group, filter, or segment".to_string())
+            Err("--batch requires a filter or segment".to_string())
         );
     }
     #[test]
@@ -2973,75 +2849,66 @@ mod tests {
             "claude:/home/u/.claude/abc"
         );
     }
-    /// The listing has one row per filter by name, with its source,
-    /// the groups it lists, and a description.
-    #[test]
-    fn filter_rows_list_every_filter_with_its_source_groups_and_description() {
+    /// The listing has one row per filter by name, with its source and
+    /// a description. Every filter that contributes model instructions
+    /// is named with the `llm-` prefix, and no other filter is.
+    #[tokio::test]
+    async fn filter_rows_list_every_filter_with_its_source_and_description() {
         let registry = registry();
         let rows = filter_rows(&registry);
         let names: Vec<&str> = rows.iter().map(|r| r[0].as_str()).collect();
         assert_eq!(names, registry.names());
-        assert!(rows.iter().all(|r| r.len() == 4 && !r[3].is_empty()));
+        assert!(rows.iter().all(|r| r.len() == 3 && !r[2].is_empty()));
         let row = |name: &str| rows.iter().find(|r| r[0] == name).unwrap();
         // The repository's filters directory is outside Gage home, so
         // the source is a project's
-        assert_eq!(row("secret")[1], "project");
-        assert_eq!(row("secret")[2], "public, trusted");
-        assert_eq!(row("harness")[2], "reading");
-        assert_eq!(row("pii")[2], "public");
+        assert_eq!(row("llm-secret")[1], "project");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store_path = tmp.path().join("store.git");
+        gage_store::init(&store_path).unwrap();
+        let store = Store::open(&store_path).unwrap();
+        let publisher = Publisher::with_root(&store, tmp.path().join("publish"), registry);
+        for name in names {
+            let entry = FilterEntry {
+                name: name.to_string(),
+                params: None,
+            };
+            let needs_model = publisher.needs_model(&[entry], &[]).await.unwrap();
+            assert_eq!(needs_model, name.starts_with("llm-"), "{name}");
+        }
     }
 
-    /// With neither a group nor a filter, the selection fails naming
-    /// the requirement.
+    /// Without a filter, the selection fails naming the requirement.
     #[test]
-    fn selection_without_a_group_or_filter_fails() {
-        let registry = registry();
+    fn selection_without_a_filter_fails() {
         let config = FilterConfig::default();
-        match select_filters(&registry, &config, &[], &[]) {
+        match select_filters(&config, &[]) {
             Err(DialogError::Failed(msg)) => {
-                assert_eq!(msg, "A filter or group is required; see --list-filters");
+                assert_eq!(msg, "A filter is required; see --list-filters");
             }
             _ => panic!("expected the missing-filter failure"),
         }
     }
 
-    /// An init stages what the groups select in listing order, then
-    /// the filters given, each once; a filter given by `--filter`
-    /// replaces the group's copy and carries its params.
+    /// An init stages the filters given in the order given, and a
+    /// filter carries the params its argument states.
     #[test]
-    fn init_filters_are_the_selection_then_the_added_ones_once() {
+    fn init_filters_are_those_given_in_order_with_their_params() {
         let registry = registry();
         let config = FilterConfig::default();
-        let names = |groups: &[&str], specs: &[String]| -> Vec<String> {
-            let groups: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
-            let Ok(specs) = resolve_filter_specs("gage publish init", &registry, specs) else {
-                panic!("{specs:?} resolve");
-            };
-            selected_filters(&registry, &config, &groups, &specs)
-                .unwrap()
-                .into_iter()
-                .map(|f| f.def.name.clone())
-                .collect()
-        };
-        assert_eq!(names(&[], &["pii".to_string()]), ["pii"]);
-        assert_eq!(
-            names(
-                &["trusted", "reading"],
-                &["secret".to_string(), "pii".to_string()]
-            ),
-            ["gitleaks", "language", "secret", "harness", "pii"]
-        );
-        assert_eq!(
-            names(&["public", "trusted"], &[]),
-            ["gitleaks", "language", "pii", "secret", "system"]
-        );
-        let specs = vec!["secret#{ prompt: \"Watch for hosts.\" }".to_string()];
+        let specs = vec![
+            "pii".to_string(),
+            "llm-secret#{ prompt: \"Watch for hosts.\" }".to_string(),
+            "gitleaks".to_string(),
+        ];
         let Ok(specs) = resolve_filter_specs("gage publish init", &registry, &specs) else {
             panic!("{specs:?} resolve");
         };
-        let filters =
-            selected_filters(&registry, &config, &["trusted".to_string()], &specs).unwrap();
-        let secret = filters.iter().find(|f| f.def.name == "secret").unwrap();
+        let filters = selected_filters(&config, &specs).unwrap();
+        let names: Vec<&str> = filters.iter().map(|f| f.def.name.as_str()).collect();
+        assert_eq!(names, ["pii", "llm-secret", "gitleaks"]);
+        let secret = filters.iter().find(|f| f.def.name == "llm-secret").unwrap();
         assert_eq!(
             secret.params.as_ref().unwrap()["prompt"],
             "Watch for hosts.",
