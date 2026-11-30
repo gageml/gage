@@ -75,7 +75,7 @@ the source URL.
 
 message is one row per message. `type` is who produced it: user, assistant, or
 system. `subtype` is what it holds: text, thinking, tool_use, or tool_result,
-and for system messages kinds such as api_error or compact_boundary. Typed
+and for system messages a value such as api_error or compact_boundary. Typed
 conversation is subtype text under type user or assistant; a tool result is
 (user, tool_result), so type = 'user' alone admits tool output.
 

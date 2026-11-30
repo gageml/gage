@@ -122,13 +122,13 @@ The search
 reconciles its index first, so a message written since the last query is found.
 message_text is absent from a scan-scoped context.
 
-Message kinds: type is user, assistant, or system, and subtype narrows it.
+Message types: type is user, assistant, or system, and subtype narrows it.
 Typed conversation is subtype text under type user or assistant. A tool call
 is (assistant, tool_use) and its result is (user, tool_result), so
 type = 'user' alone admits tool output. Model reasoning is
 (assistant, thinking). Context the harness wrote into the conversation is
-subtype meta. The kinds are the same for every driver. With no term on type or subtype the search covers
-every kind, and tool calls and results are most messages. To search only what
+subtype meta. These types and subtypes are the same for every driver. With no term on type or subtype the search covers
+every message, and tool calls and results are most messages. To search only what
 the user and the assistant wrote, add WHERE subtype = 'text' or the field
 term +subtype:text.
 
