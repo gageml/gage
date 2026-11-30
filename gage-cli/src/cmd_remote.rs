@@ -90,7 +90,7 @@ pub struct RemoteAddArgs {
     ///
     /// `gage backup` sends the whole store to a backup target and
     /// refuses any other remote
-    #[arg(long)]
+    #[arg(short, long)]
     backup: bool,
 
     /// Skip confirmation prompt

@@ -30,7 +30,7 @@ What Gage stores there is not transferred by a clone or seen by a checkout.
 | ------------------ | ----------------------------------------------------------------------- |
 | `--push <OBJECT>`  | Object to push, as a tag, ID, or prefix (repeatable). `gage push` sends these objects, and everything they link, when no object is named. |
 | `--fetch <OBJECT>` | Object to fetch, as a tag, ID, or prefix (repeatable). `gage fetch`, `gage merge`, and `gage pull` take these objects, and everything they link, when no object is named. |
-| `--backup`         | Mark the remote as a backup target. `gage backup` sends the whole store to a backup target and refuses any other remote. |
+| `-b, --backup`     | Mark the remote as a backup target. `gage backup` sends the whole store to a backup target and refuses any other remote. |
 | `-y, --yes`        | Skip confirmation prompt                                                |
 
 Each `--push` and `--fetch` object is recorded as given. It is resolved when
