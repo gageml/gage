@@ -3,8 +3,8 @@
 - Start each piece of work from current `main`. Do not base work on another
   topic branch.
 
-- Commit changes to a topic branch and push that branch. Someone else merges
-  it. Never push to `main`, `build`, or `release`.
+- Commit changes to a topic branch and push that branch. Someone else merges it.
+  Never push to `main`, `build`, or `release`.
 
 - The branch name states whether the work is finished. A name that starts with
   `wip/` marks unfinished work. Any other name marks work that is finished and
@@ -82,8 +82,9 @@ These rules apply to ALL Rust code in this workspace. They are non-negotiable.
 - **Constructor naming** follows the Rust API Guidelines (C-CTOR, C-CASE). These
   points are the ones most often missed:
   - `from_xxx(...)` takes the source data the value is built from.
-    `Target::from_columns(row)` qualifies. `MessageTable::from_session(id, path)`
-    does not, because the arguments locate the data rather than being the data.
+    `Target::from_columns(row)` qualifies.
+    `MessageTable::from_session(id, path)` does not, because the arguments
+    locate the data rather than being the data.
   - `with_xxx(...)` takes options or parameters that configure the new value,
     not source data.
   - A domain verb (`open`, `connect`, `bind`) names the constructor of a
@@ -174,18 +175,17 @@ These rules apply to ALL Rust code in this workspace. They are non-negotiable.
     object's own properties, then how the work runs, then output, then utility
     flags, with `--yes` last. A modifier follows the option it modifies: `--tag`
     then `--force-tag`.
-  - Shared blocks keep their place: scope options (`--native`, `--stored`, `--stored-remote`) lead;
-    the session filter block orders which-filters before how-many limiters; a
-    list command puts its own filters first, then `--more`, `--all`, `--limit`,
-    and `--full-id` last.
+  - Shared blocks keep their place: scope options (`--native`, `--stored`,
+    `--stored-remote`) lead; the session filter block orders which-filters
+    before how-many limiters; a list command puts its own filters first, then
+    `--more`, `--all`, `--limit`, and `--full-id` last.
 
 [Rust Style Guide comments]: https://doc.rust-lang.org/style-guide/index.html#comments
 
 ## Store schema rules
 
 The principles that keep a store readable by every Gage build are blocks under
-`blocks/store/`. These rules say how to apply them in
-Rust.
+`blocks/store/`. These rules say how to apply them in Rust.
 
 Confirm with the user before a `type` version bump, a generation bump, an
 `INDEX_SCHEMA_VERSION` bump, a `HOOK_VERSION` bump, or any departure from a rule
@@ -295,10 +295,16 @@ summary of the change.
 - Key chars in key help use `Dialog::key()` when shown in a dialog and
   `Panel::footer_key()` when shown in a footer. Labels are unstyled.
 
+## Scanners
+
+Gage maintained scanners are defined in the `../gage-scanners` repo
+(https://github.com/gageml/gage-scanners). These must be updated as needed when
+the Rune runtime changes (gage-runtime crate).
+
 ## Other rules
 
-- Keep the files under /docs current. A change to user-facing behavior, such
-  as a command, an option, a table, a column, or a tool, updates the docs that
+- Keep the files under /docs current. A change to user-facing behavior, such as
+  a command, an option, a table, a column, or a tool, updates the docs that
   describe it in the same piece of work. Match the surrounding page: its
   structure, its terms, and its plain declarative sentences.
 
