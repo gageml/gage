@@ -142,3 +142,81 @@ fn one_batch_sends_a_limited_count_and_a_later_run_sends_the_rest() {
     let (code, out) = run(home, &["backup", "--stored", "--one-batch", "0", "-y"]);
     assert_ne!(code, 0, "{out}");
 }
+
+/// Makes the repository at `home/<name>` reject a push of more than
+/// `limit` refs.
+fn reject_pushes_over(home: &Path, name: &str, limit: usize) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = home.join(name).join("hooks/pre-receive");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$(wc -l)\" -gt {limit} ]; then\n  echo too many refs >&2\n  exit 1\nfi\n"
+    );
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A store that holds `issues` issues and the backup remote `nas.git`.
+fn store_with_issues(home: &Path, issues: usize) -> Vec<String> {
+    store_with_backup_remotes(home, &["nas.git"]);
+    for n in 1..issues {
+        let title = format!("Issue {n}");
+        let (code, out) = run(home, &["issue", "add", "--title", &title, "-y"]);
+        assert_eq!(code, 0, "{out}");
+    }
+    let stored = object_refs(home, "store.git");
+    assert_eq!(stored.len(), issues);
+    stored
+}
+
+#[test]
+fn batch_sends_everything_in_pushes_of_the_given_size() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let stored = store_with_issues(home, 5);
+    reject_pushes_over(home, "nas.git", 2);
+
+    let (code, out) = run(home, &["backup", "--stored", "--batch", "2", "-y"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Batch 1: 2 refs (0 of 5 sent)"), "{out}");
+    assert!(out.contains("Batch 3: 1 ref (4 of 5 sent)"), "{out}");
+    assert!(out.contains("Backed up 5 refs to nas.git"), "{out}");
+    assert!(!out.contains("rejected"), "{out}");
+    assert_eq!(object_refs(home, "nas.git"), stored, "{out}");
+}
+
+#[test]
+fn batch_halves_its_size_when_the_remote_rejects_a_push() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let stored = store_with_issues(home, 5);
+    reject_pushes_over(home, "nas.git", 2);
+
+    let (code, out) = run(home, &["backup", "--stored", "--batch", "4", "-y"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("Batch of 4 was rejected; continuing with batches of 2"),
+        "{out}"
+    );
+    assert!(out.contains("Batch 4: 1 ref (4 of 5 sent)"), "{out}");
+    assert!(out.contains("Backed up 5 refs to nas.git"), "{out}");
+    assert_eq!(object_refs(home, "nas.git"), stored, "{out}");
+}
+
+#[test]
+fn batch_stops_when_the_smallest_batch_is_rejected() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    store_with_issues(home, 3);
+    reject_pushes_over(home, "nas.git", 0);
+
+    let (code, out) = run(home, &["backup", "--stored", "--batch", "2", "-y"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        out.contains("gage backup: backup to nas.git was rejected; 3 not yet sent"),
+        "{out}"
+    );
+    assert!(object_refs(home, "nas.git").is_empty(), "{out}");
+
+    let args = ["backup", "--batch", "2", "--one-batch", "2", "-y"];
+    assert_ne!(run(home, &args).0, 0);
+}

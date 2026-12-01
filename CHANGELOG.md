@@ -55,6 +55,10 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   fail when more than one existed. It also takes several remotes or URLs. When
   a remote fails, the rest are still backed up and the command exits with an
   error that names each remote it did not complete
+- `gage backup --batch N` sends a backup in transfers of up to `N` objects and
+  tags. When a remote rejects a transfer, the backup halves `N` and continues.
+  The option is experimental. It is for a remote that rejects a backup of the
+  whole store in one transfer
 - `gage backup --one-batch N` sends up to `N` objects and tags to each remote
   and stops, and reports how many are not yet sent. The option is experimental.
   It is for a remote that rejects a backup of the whole store in one transfer

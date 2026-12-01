@@ -29,6 +29,7 @@ names each remote it did not complete.
 | `-S, --stored`          | Back up stored sessions only. No source is read first.            |
 | `--force`               | Replace diverged objects and tags on each remote                   |
 | `--prune`               | Delete objects and tags that are only on a remote                  |
+| `--batch <N>`           | Send `N` objects and tags at a time (experimental)                 |
 | `--one-batch <N>`       | Send up to `N` objects and tags and stop (experimental)            |
 | `-y, --yes`             | Skip confirmation prompt                                           |
 
@@ -59,10 +60,21 @@ up, not pruned. Without `--prune`, such objects and tags are left alone and
 are not reported. A remote that several stores back up to holds objects that
 each store lacks.
 
+`--batch` is experimental. It sends what a remote lacks in transfers of up to
+`N` objects and tags until all are sent. New and updated objects and tags go
+first, then the replacements of `--force`, then the deletions of `--prune`. The
+preview and the confirmation cover the whole backup, before the first transfer.
+When a remote rejects a transfer, the backup halves `N` and continues with what
+the remote still lacks. It does not raise `N` again. The backup fails when
+three reductions in succession are rejected, or when a transfer of one object
+or tag is rejected, and the error reports how many are not yet sent. Use
+`--batch` when a remote rejects a backup of the whole store in one transfer.
+The size applies to each remote of the run.
+
 `--one-batch` is experimental. It sends up to `N` of the objects and tags that
 a remote lacks in one transfer, then reports how many are not yet sent and
 exits without an error. New and updated objects and tags go first, then the
 replacements of `--force`, then the deletions of `--prune`. The next run sends
-what the remote still lacks, so repeated runs complete the backup. Use it when
-a remote rejects a backup of the whole store in one transfer. The limit applies
-to each remote of the run.
+what the remote still lacks, so repeated runs complete the backup. Use it to
+find a size that a remote accepts. The limit applies to each remote of the run.
+`--one-batch` and `--batch` cannot be given together.

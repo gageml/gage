@@ -33,6 +33,7 @@
 //! and reported as an error because the backup is incomplete;
 //! `--force` replaces the remote's commit.
 
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
 use anyhow::{Context, bail};
@@ -52,6 +53,10 @@ use crate::source::SOURCE_HELP;
 
 /// Refs listed by name in the dialog before the rest is a count.
 const LIST_CAP: usize = 10;
+
+/// Rejected batches in succession, each half the size of the one
+/// before, after which a batched backup stops.
+const MAX_REDUCTIONS: usize = 3;
 
 #[derive(Args)]
 pub struct BackupArgs {
@@ -101,6 +106,17 @@ Replaces the configured backup.native list for this run.\n\n{SOURCE_HELP}")
     #[arg(long)]
     prune: bool,
 
+    /// Send N objects and tags at a time
+    ///
+    /// Experimental. Sends what a remote lacks in transfers of up to N
+    /// objects and tags until all are sent. When a remote rejects a
+    /// transfer, N is halved and backup continues with what remote
+    /// still lacks. Backup fails when three reductions in succession
+    /// are rejected. Use when a remote rejects a backup of everything
+    /// at once
+    #[arg(long, value_name = "N", conflicts_with = "one_batch")]
+    batch: Option<NonZeroUsize>,
+
     /// Send up to N objects and tags and stop
     ///
     /// Experimental. Sends in one transfer up to N of what a remote
@@ -134,6 +150,7 @@ pub async fn main(args: BackupArgs) -> Result<(), CliError> {
         max_bytes: config.storage.max_session_size.bytes(),
         force: args.force,
         prune: args.prune,
+        batch: args.batch,
         one_batch: args.one_batch,
         yes: args.yes,
     };
@@ -209,6 +226,7 @@ struct Run<'a> {
     max_bytes: u64,
     force: bool,
     prune: bool,
+    batch: Option<NonZeroUsize>,
     one_batch: Option<NonZeroUsize>,
     yes: bool,
 }
@@ -253,6 +271,9 @@ impl Run<'_> {
                 if !lead.sources.is_empty() {
                     dialog::step_list("Sources", lead.sources.iter().cloned())?;
                 }
+                if let Some(line) = batch_line(self.batch, self.one_batch) {
+                    dialog::step_value("Batch", line)?;
+                }
                 dialog::confirm(self.yes, false)?;
                 for source in lead.sources {
                     let added = cmd_session::add_all(self.store, source, self.max_bytes).await?;
@@ -266,11 +287,11 @@ impl Run<'_> {
                 .map_err(|e| DialogError::Other(e.into()))?;
             // The preview describes the whole plan; the warnings and the
             // push below describe the batch this run sends
-            let plan = push_set(&diff, self.force, self.prune);
+            let mut plan = push_set(&diff, self.force, self.prune);
             cli::log::remark(summary_lines(&diff, &plan).join("\n"))?;
             let total = plan.len();
             let set = match self.one_batch {
-                Some(limit) => first_batch(plan, limit.get()),
+                Some(limit) => take_batch(&mut plan, limit.get()),
                 None => plan,
             };
             let unsent = total - set.len();
@@ -342,16 +363,12 @@ impl Run<'_> {
     ) -> anyhow::Result<()> {
         let remote = repository.name();
         if !set.is_empty() {
-            let approval = self
-                .remotes
-                .approval_digest(&set.names())
-                .context("gage backup")?;
-            let status = self
-                .remotes
-                .push(repository, set, &approval)
-                .context("gage backup")?;
-            if !status.success() {
-                bail!("gage backup: backup to {remote} was rejected");
+            match self.batch {
+                Some(size) if size.get() < set.len() => {
+                    self.push_batches(repository, set, size.get())?;
+                }
+                _ if self.push(repository, set)? => {}
+                _ => bail!("gage backup: backup to {remote} was rejected"),
             }
             println!("{}", sent_message(set, unsent, remote));
         }
@@ -363,6 +380,92 @@ impl Run<'_> {
         }
         Ok(())
     }
+}
+
+impl Run<'_> {
+    /// Pushes `plan` in batches of `size` refs. A rejected batch
+    /// halves the size for the rest of the run. The run stops when
+    /// [`reduced`] allows no smaller size.
+    fn push_batches(
+        &self,
+        repository: &Repository,
+        plan: &PushSet,
+        mut size: usize,
+    ) -> anyhow::Result<()> {
+        let remote = repository.name();
+        let total = plan.len();
+        let mut pending = plan.clone();
+        let mut reductions = 0;
+        let mut number = 0;
+        while !pending.is_empty() {
+            number += 1;
+            let batch = take_batch(&mut pending.clone(), size);
+            let sent = total - pending.len();
+            let refs = count(batch.len(), "ref");
+            println!("Batch {number}: {refs} ({sent} of {total} sent)");
+            if self.push(repository, &batch)? {
+                take_batch(&mut pending, size);
+                reductions = 0;
+                continue;
+            }
+            // A push is not atomic, so the remote may hold part of a
+            // rejected batch. What it lacks now is what is still pending
+            let diff = self
+                .remotes
+                .diff_remote(repository)
+                .context("gage backup")?;
+            retain_planned(&mut pending, &push_set(&diff, self.force, self.prune));
+            if pending.is_empty() {
+                break;
+            }
+            let Some(smaller) = reduced(size, reductions) else {
+                bail!(
+                    "gage backup: backup to {remote} was rejected; {} not yet sent",
+                    pending.len()
+                );
+            };
+            println!("Batch of {size} was rejected; continuing with batches of {smaller}");
+            size = smaller;
+            reductions += 1;
+        }
+        Ok(())
+    }
+
+    /// Pushes `set` with the approval of its own names. False is a
+    /// push that git or the remote rejected and has reported.
+    fn push(&self, repository: &Repository, set: &PushSet) -> anyhow::Result<bool> {
+        let approval = self
+            .remotes
+            .approval_digest(&set.names())
+            .context("gage backup")?;
+        let status = self
+            .remotes
+            .push(repository, set, &approval)
+            .context("gage backup")?;
+        Ok(status.success())
+    }
+}
+
+/// The batch size that follows a rejected batch of `size`, which is
+/// half of it, or none when the run stops: `reductions` in succession
+/// have already reached [`MAX_REDUCTIONS`], or a batch of one ref was
+/// rejected.
+fn reduced(size: usize, reductions: usize) -> Option<usize> {
+    (reductions < MAX_REDUCTIONS && size > 1).then_some(size / 2)
+}
+
+/// Keeps in `pending` what `current`, the plan against the remote as
+/// it is now, still does to the same ref. A ref that `current` treats
+/// differently is dropped and never sent, because the confirmation
+/// covered what the first plan did to it.
+fn retain_planned(pending: &mut PushSet, current: &PushSet) {
+    let keep = |names: &mut Vec<String>, current: &[String]| {
+        let current: HashSet<&String> = current.iter().collect();
+        names.retain(|name| current.contains(name));
+    };
+    keep(&mut pending.send, &current.send);
+    keep(&mut pending.force, &current.force);
+    keep(&mut pending.delete, &current.delete);
 }
 
 /// What a completed push did: the refs sent, the refs deleted, and
@@ -377,6 +480,19 @@ fn sent_message(set: &PushSet, unsent: usize, remote: &str) -> String {
         message.push_str(&format!("; {unsent} not yet sent"));
     }
     message
+}
+
+/// What a batch option makes the run do, for the step shown before
+/// the confirmation. None when neither option is given.
+fn batch_line(batch: Option<NonZeroUsize>, one_batch: Option<NonZeroUsize>) -> Option<String> {
+    match (batch, one_batch) {
+        (Some(size), _) => Some(format!(
+            "Max {} at a time with backoff on error",
+            count(size.get(), "ref")
+        )),
+        (None, Some(limit)) => Some(format!("Send up to {} and stop", count(limit.get(), "ref"))),
+        (None, None) => None,
+    }
 }
 
 /// The error of a run over several remotes that left some incomplete.
@@ -408,20 +524,22 @@ fn push_set(diff: &RemoteDiff, force: bool, prune: bool) -> PushSet {
     }
 }
 
-/// The first `limit` refs of `plan`, in the order a push names them:
-/// new and updated refs, then replacements, then deletions.
-fn first_batch(mut plan: PushSet, limit: usize) -> PushSet {
+/// Removes and returns the first `limit` refs of `plan`, in the order
+/// a push names them: new and updated refs, then replacements, then
+/// deletions.
+fn take_batch(plan: &mut PushSet, limit: usize) -> PushSet {
     let mut left = limit;
     let mut take = |len: usize| {
         let taken = len.min(left);
         left -= taken;
         taken
     };
-    plan.send.truncate(take(plan.send.len()));
-    plan.force.truncate(take(plan.force.len()));
-    plan.replace.truncate(take(plan.replace.len()));
-    plan.delete.truncate(take(plan.delete.len()));
-    plan
+    PushSet {
+        send: plan.send.drain(..take(plan.send.len())).collect(),
+        force: plan.force.drain(..take(plan.force.len())).collect(),
+        replace: plan.replace.drain(..take(plan.replace.len())).collect(),
+        delete: plan.delete.drain(..take(plan.delete.len())).collect(),
+    }
 }
 
 /// The preview: how many objects and tags are sent, how many the
@@ -658,21 +776,71 @@ mod tests {
     }
 
     #[test]
-    fn first_batch_cuts_the_plan_in_push_order() {
+    fn take_batch_removes_the_first_refs_in_push_order() {
         let plan = push_set(&diff(), true, true);
-        assert_eq!(first_batch(plan.clone(), 9), plan);
-        assert_eq!(first_batch(plan.clone(), 5), plan);
+        let take = |limit| {
+            let mut rest = plan.clone();
+            (take_batch(&mut rest, limit), rest)
+        };
+        assert_eq!(take(9), (plan.clone(), PushSet::default()));
+        assert_eq!(take(5), (plan.clone(), PushSet::default()));
 
-        let one = first_batch(plan.clone(), 1);
+        let (one, rest) = take(1);
         assert_eq!(one.names(), vec![format!("{OBJECT_REFS}new")]);
+        assert_eq!(rest.names(), plan.names()[1..]);
 
-        let three = first_batch(plan.clone(), 3);
+        let (three, rest) = take(3);
         assert_eq!(three.send, plan.send);
         assert_eq!(three.force, plan.force);
         assert!(three.delete.is_empty());
+        assert_eq!(rest.names(), plan.delete);
 
-        let four = first_batch(plan.clone(), 4);
+        let (four, rest) = take(4);
         assert_eq!(four.delete, vec![format!("{OBJECT_REFS}only")]);
+        assert_eq!(rest.names(), vec![format!("{TAG_REFS}old")]);
+    }
+
+    #[test]
+    fn a_rejected_batch_is_halved_three_times_and_then_the_run_stops() {
+        let mut sizes = vec![200];
+        while let Some(size) = reduced(sizes[sizes.len() - 1], sizes.len() - 1) {
+            sizes.push(size);
+        }
+        assert_eq!(sizes, vec![200, 100, 50, 25]);
+        assert_eq!(reduced(3, 0), Some(1));
+        assert_eq!(reduced(1, 0), None, "a batch of one ref has no half");
+    }
+
+    #[test]
+    fn retain_planned_keeps_what_the_current_plan_still_does() {
+        let plan = push_set(&diff(), true, true);
+        let mut pending = plan.clone();
+        retain_planned(&mut pending, &plan);
+        assert_eq!(pending, plan);
+
+        // The remote took the new object, and the tag update is now a
+        // replacement that the first plan did not make
+        let current = PushSet {
+            send: Vec::new(),
+            force: vec![format!("{OBJECT_REFS}div"), format!("{TAG_REFS}v1")],
+            delete: plan.delete.clone(),
+            ..PushSet::default()
+        };
+        retain_planned(&mut pending, &current);
+        assert!(pending.send.is_empty());
+        assert_eq!(pending.force, plan.force);
+        assert_eq!(pending.delete, plan.delete);
+    }
+
+    #[test]
+    fn batch_line_says_what_each_batch_option_does() {
+        let n = NonZeroUsize::new;
+        assert_eq!(batch_line(None, None), None);
+        assert_eq!(
+            batch_line(n(200), None).unwrap(),
+            "Max 200 refs at a time with backoff on error"
+        );
+        assert_eq!(batch_line(None, n(1)).unwrap(), "Send up to 1 ref and stop");
     }
 
     #[test]
@@ -682,7 +850,7 @@ mod tests {
             sent_message(&plan, 0, "nas"),
             "Backed up 3 refs to nas; deleted 2 refs"
         );
-        let batch = first_batch(plan, 1);
+        let batch = take_batch(&mut plan.clone(), 1);
         assert_eq!(
             sent_message(&batch, 4, "nas"),
             "Backed up 1 ref to nas; 4 not yet sent"
