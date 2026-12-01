@@ -48,3 +48,23 @@ This happens when a scanner asks for no system prompt and the default driver is
 Pi.
 
 There is no workaround in Pi.
+
+## Merge
+
+### A merge keeps one side's history of a diverged object
+
+When `gage merge` or `gage pull` combines two versions of an object that
+diverged, the merged version follows the remote's version and has no link to
+the local one. The local versions written since the two diverged are no longer
+part of the object's history, and Git removes them when it next collects the
+store. The merged content is not affected: a session keeps the longer content,
+and an issue keeps the changes of both sides.
+
+When the two versions share no history, the object also takes the remote's
+creation time, and the local one is not kept.
+
+This happens when an object was changed in two stores and one is merged into
+the other, and when the same session was added to two stores separately.
+
+Workaround: none. To keep the local history, back up the store before the
+merge.
