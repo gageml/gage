@@ -292,6 +292,8 @@ pub struct ScanRecord {
     /// From the `created` blob: the time the record was applied to
     /// the store, unrelated to the scan's `started`.
     pub created_ms: i64,
+    /// The site that created the object, none when it records none
+    pub site: Option<String>,
     pub modified_ms: i64,
 }
 
@@ -634,6 +636,7 @@ impl ScanStore<'_> {
             commit_sha: commit_sha.to_string(),
             content,
             created_ms: header.created_ms.unwrap_or_default(),
+            site: header.site,
             modified_ms: header.modified_ms.unwrap_or_default(),
         })
     }

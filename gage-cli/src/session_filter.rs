@@ -694,6 +694,7 @@ mod tests {
             commit_sha: String::new(),
             type_version: String::new(),
             created_ms: None,
+            site: None,
             modified_ms: None,
             attrs: attrs(Some("Fix the duck")),
             driver_name: "claude".to_string(),

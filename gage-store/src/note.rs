@@ -145,6 +145,9 @@ pub struct NoteFull {
     /// target.
     pub target_commit: Option<String>,
     pub created_ms: i64,
+    /// The site that created the object; none when it records none,
+    /// and for a note in a scan directory, which is no object yet
+    pub site: Option<String>,
     pub modified_ms: i64,
 }
 
@@ -378,6 +381,7 @@ impl NoteStore<'_> {
             key: record.attrs.key,
             target_commit: record.target_commit,
             created_ms: written_ms,
+            site: None,
             modified_ms: written_ms,
         })
     }
@@ -684,6 +688,7 @@ fn decode_full(object: &Object) -> Result<NoteFull, StoreError> {
         key: attrs.key,
         target_commit: target_commit(object)?,
         created_ms: marker_ms(object, "created", object.header.created_ms)?,
+        site: object.header.site.clone(),
         modified_ms: marker_ms(object, "modified", object.header.modified_ms)?,
     })
 }

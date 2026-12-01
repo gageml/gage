@@ -57,7 +57,7 @@ are in the store. It has the `session`, `entry`, `message`, `tool_use`, and
 `tool_use_file` tables with the same columns the store's tables have, and the
 `blame` and `message_text` table functions. No other table is present. Rows are
 keyed by the native session ID. In the `session` table, `modified` is the
-session file's modification time, and `created` and `origin` are null.
+session file's modification time, and `created`, `site`, and `origin` are null.
 
 ```cli
 gage query --native claude: "SELECT id, title FROM session ORDER BY modified DESC LIMIT 10"
@@ -82,6 +82,15 @@ gage query --stored-remote acme "SELECT id, title FROM session ORDER BY modified
 
 `--scan` applies to a store. It works with `--stored-remote` and is refused with
 `--native`.
+
+The `session`, `note`, `issue`, `scan`, `dataset`, `attachment`, and `share`
+tables have a `site` column. It holds the name of the site that created the
+object, and it is null for an object created before sites were recorded. See
+[Site](/commands/config#site).
+
+```cli
+gage query "SELECT site, count(*) FROM session GROUP BY site"
+```
 
 In the interactive prompt, `\d` lists tables, `\d <table>` shows a table's
 columns, `\df` lists table functions, and `\?` shows all prompt commands.

@@ -90,6 +90,9 @@ pub struct ScopedIssue {
     pub evidence: Vec<String>,
     pub changes: Vec<IssueChange>,
     pub created_ms: i64,
+    /// The site that created the object; none when it records none,
+    /// and for an issue in a scan directory, which is no object yet
+    pub site: Option<String>,
     pub modified_ms: i64,
     pub commit: Option<String>,
 }
@@ -210,6 +213,7 @@ impl ScanSource {
                         evidence: r.evidence,
                         changes: r.changes,
                         created_ms: r.created_ms,
+                        site: None,
                         modified_ms,
                         commit: None,
                     });
@@ -245,6 +249,7 @@ impl ScanSource {
                         evidence,
                         changes: full.changes,
                         created_ms: full.created_ms,
+                        site: full.site,
                         modified_ms: full.modified_ms,
                         commit: Some(sha),
                     });
@@ -386,6 +391,7 @@ impl ScanSource {
                     id,
                     modified_ms: None,
                     created_ms: None,
+                    site: None,
                     runtime: None,
                     started_ms,
                     stopped_ms: None,
@@ -538,6 +544,7 @@ pub fn scan_scope_tables(
                         status_reason: i.status_reason.clone(),
                         author: i.author.clone(),
                         created_ms: i.created_ms,
+                        site: i.site.clone(),
                         modified_ms: i.modified_ms,
                         scan: i.scan.clone(),
                         key: i.key.clone(),
@@ -631,6 +638,7 @@ pub fn scan_scope_tables(
                 id: header.id.clone(),
                 modified_ms: marker("modified", header.modified_ms)?,
                 created_ms: marker("created", header.created_ms)?,
+                site: header.site.clone(),
                 origin: origin.map(|o| o.to_string()),
                 id_prefix: header.id.clone(),
                 commit: sha,

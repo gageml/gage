@@ -261,6 +261,8 @@ pub struct IssueFull {
     /// The change entries, oldest first
     pub changes: Vec<IssueChange>,
     pub created_ms: i64,
+    /// The site that created the object, none when it records none
+    pub site: Option<String>,
     pub modified_ms: i64,
 }
 
@@ -913,6 +915,7 @@ impl IssueStore<'_> {
                 .unwrap_or_default(),
             changes,
             created_ms: marker_ms(object, "created", object.header.created_ms)?,
+            site: object.header.site.clone(),
             modified_ms: marker_ms(object, "modified", object.header.modified_ms)?,
         })
     }

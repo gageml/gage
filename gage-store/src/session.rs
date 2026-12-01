@@ -217,6 +217,8 @@ pub struct SessionRecord {
     pub type_version: String,
     /// UNIX time millis of the object's `created` marker
     pub created_ms: Option<i64>,
+    /// The site that created the object, none when it records none
+    pub site: Option<String>,
     /// UNIX time millis of the version's `modified` marker
     pub modified_ms: Option<i64>,
     pub attrs: SessionAttrsRecord,
@@ -700,6 +702,7 @@ fn decode(object: Object) -> Result<SessionRecord, StoreError> {
         id: object.header.id,
         commit_sha: object.commit_sha.clone(),
         created_ms: object.header.created_ms,
+        site: object.header.site,
         modified_ms: object.header.modified_ms,
         attrs,
         driver_name,

@@ -83,6 +83,9 @@ fn session_schema() -> SchemaRef {
             DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into())),
             true,
         ),
+        // Null: a native session has no store object to record the
+        // site that created it
+        Field::new("site", DataType::Utf8, true),
         // Provenance
         Field::new("session_type", DataType::Utf8, false),
         Field::new("driver", DataType::Utf8, false),
@@ -381,6 +384,7 @@ impl SessionExec {
         let mut projects = StringBuilder::with_capacity(len, len * 32);
         let mut locators = StringBuilder::with_capacity(len, len * 64);
         let mut createds = TimestampMillisecondBuilder::with_capacity(len);
+        let mut sites = StringBuilder::new();
         let mut drivers = StringBuilder::with_capacity(len, len * driver.len());
         let mut origins = StringBuilder::new();
         let mut mtimes = TimestampMillisecondBuilder::with_capacity(len);
@@ -416,6 +420,7 @@ impl SessionExec {
             projects.append_value(&s.project);
             locators.append_value(format!("file:{}", s.src.display()));
             createds.append_null();
+            sites.append_null();
             drivers.append_value(driver);
             origins.append_null();
             let millis = s
@@ -453,6 +458,7 @@ impl SessionExec {
                 Arc::new(projects.finish()),
                 Arc::new(mtimes.finish().with_timezone("UTC")),
                 Arc::new(createds.finish().with_timezone("UTC")),
+                Arc::new(sites.finish()),
                 Arc::new(session_types.finish()),
                 Arc::new(drivers.finish()),
                 Arc::new(content_formats.finish()),
@@ -504,6 +510,7 @@ mod tests {
             "project",
             "modified",
             "created",
+            "site",
             "size",
             "session_type",
             "driver",

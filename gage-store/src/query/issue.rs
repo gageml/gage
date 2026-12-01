@@ -39,6 +39,9 @@ pub(crate) fn issue_schema() -> SchemaRef {
         // Notes cited, from `evidence.link`
         // Timestamps
         Field::new("created", timestamp(), false),
+        // The site that created the object; null when it records
+        // none, and for an issue an active scan wrote
+        Field::new("site", DataType::Utf8, true),
         Field::new("modified", timestamp(), false),
         // Provenance
         // The scan the issue was written during
@@ -126,6 +129,7 @@ pub(crate) struct IssueRow {
     pub status_reason: Option<String>,
     pub author: String,
     pub created_ms: i64,
+    pub site: Option<String>,
     pub modified_ms: i64,
     pub scan: Option<String>,
     pub key: Option<String>,
@@ -145,6 +149,7 @@ impl IssueRow {
             status_reason: issue.status_reason.map(|r| r.as_str().to_string()),
             author: issue.author.clone(),
             created_ms: issue.created_ms,
+            site: issue.site.clone(),
             modified_ms: issue.modified_ms,
             scan: issue.scan.clone(),
             key: issue.key.clone(),
@@ -165,6 +170,7 @@ pub(crate) fn issue_rows(rows: &[IssueRow]) -> Result<RecordBatch> {
     let mut reasons = StringBuilder::new();
     let mut authors = StringBuilder::new();
     let mut createds = TimestampMillisecondBuilder::with_capacity(len);
+    let mut sites = StringBuilder::new();
     let mut modifieds = TimestampMillisecondBuilder::with_capacity(len);
     let mut scans = StringBuilder::new();
     let mut keys = StringBuilder::new();
@@ -180,6 +186,7 @@ pub(crate) fn issue_rows(rows: &[IssueRow]) -> Result<RecordBatch> {
         reasons.append_option(row.status_reason.as_deref());
         authors.append_value(&row.author);
         createds.append_value(row.created_ms);
+        sites.append_option(row.site.as_deref());
         modifieds.append_value(row.modified_ms);
         scans.append_option(row.scan.as_deref());
         keys.append_option(row.key.as_deref());
@@ -198,6 +205,7 @@ pub(crate) fn issue_rows(rows: &[IssueRow]) -> Result<RecordBatch> {
             Arc::new(reasons.finish()),
             Arc::new(authors.finish()),
             Arc::new(createds.finish().with_timezone("UTC")),
+            Arc::new(sites.finish()),
             Arc::new(modifieds.finish().with_timezone("UTC")),
             Arc::new(scans.finish()),
             Arc::new(keys.finish()),

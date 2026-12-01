@@ -114,6 +114,9 @@ pub struct StoredSessionRef {
     /// the `attrs.json` mtime for an external session
     pub created_ms: i64,
     pub modified_ms: i64,
+    /// The site that created the object; none when it records none,
+    /// and for an external session
+    pub site: Option<String>,
     pub native_id: String,
     pub content_format: String,
     pub driver_name: String,
@@ -172,6 +175,7 @@ impl StoredSessionRef {
         Ok(StoredSessionRef {
             created_ms: marker("created", record.created_ms)?,
             modified_ms: marker("modified", record.modified_ms)?,
+            site: record.site,
             id: record.id,
             source: SessionSource::Stored {
                 commit: record.commit_sha,
@@ -202,6 +206,7 @@ impl StoredSessionRef {
             type_version: String::new(),
             created_ms: record.attrs_modified_ms,
             modified_ms: record.attrs_modified_ms,
+            site: None,
             native_id: record.attrs.native_id().to_string(),
             content_format: record.attrs.content_format,
             driver_name,
@@ -221,6 +226,7 @@ impl StoredSessionRef {
             version: self.type_version.clone(),
             created_ms: Some(self.created_ms),
             modified_ms: Some(self.modified_ms),
+            site: self.site.clone(),
         }
     }
 }

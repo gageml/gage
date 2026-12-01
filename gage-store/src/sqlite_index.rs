@@ -6,7 +6,7 @@
 //! ```text
 //! meta   (schema_version)
 //! ref    (id PRIMARY KEY, tip_sha)
-//! object (sha PRIMARY KEY, id, type, version, created, modified, deleted, first_parent_sha)
+//! object (sha PRIMARY KEY, id, type, version, created, modified, deleted, first_parent_sha, site)
 //! link   (commit_sha, link_file, ord, target_sha)
 //! attr   (commit_sha, key, value)
 //! ```
@@ -32,7 +32,7 @@ use crate::object::{LinkFile, Object};
 /// changes: the `attr` rows are extracted at write time, so a list
 /// change reaches existing objects only through a rebuild. A mismatch
 /// discards the file and rebuilds from an empty ref table.
-pub const INDEX_SCHEMA_VERSION: u32 = 6;
+pub const INDEX_SCHEMA_VERSION: u32 = 7;
 
 /// Every type's `INDEXED_ATTRS` on one line, kept beside the version
 /// the lists are bound to. A test compares it to the live lists, so a
@@ -54,7 +54,8 @@ CREATE TABLE object (
     created INTEGER,
     modified INTEGER,
     deleted INTEGER,
-    first_parent_sha TEXT
+    first_parent_sha TEXT,
+    site TEXT
 );
 CREATE INDEX object_type_created ON object (type, created);
 CREATE INDEX object_type_modified ON object (type, modified);
@@ -191,8 +192,8 @@ impl ObjectIndex for SqliteIndex {
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO object
-                 (sha, id, type, version, created, modified, deleted, first_parent_sha)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 (sha, id, type, version, created, modified, deleted, first_parent_sha, site)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     sha,
                     h.id,
@@ -201,7 +202,8 @@ impl ObjectIndex for SqliteIndex {
                     h.created_ms,
                     h.modified_ms,
                     h.deleted_ms,
-                    h.first_parent
+                    h.first_parent,
+                    h.site
                 ],
             )
             .map_err(sql_err)?;
@@ -305,7 +307,7 @@ impl ObjectIndex for SqliteIndex {
 
     fn select(&self, query: &ObjectQuery) -> Result<Vec<SelectedTip>, StoreError> {
         let mut sql = String::from(
-            "SELECT o.id, o.sha, o.version, o.created, o.modified FROM ref r JOIN object o ON o.sha = r.tip_sha",
+            "SELECT o.id, o.sha, o.version, o.created, o.modified, o.site FROM ref r JOIN object o ON o.sha = r.tip_sha",
         );
         let mut args: Vec<String> = Vec::new();
         for (i, (key, value)) in query.attrs.iter().enumerate() {
@@ -340,6 +342,7 @@ impl ObjectIndex for SqliteIndex {
                     version: row.get(2)?,
                     created_ms: row.get(3)?,
                     modified_ms: row.get(4)?,
+                    site: row.get(5)?,
                 })
             })
             .map_err(sql_err)?;

@@ -48,6 +48,8 @@ pub(crate) fn attachment_schema() -> SchemaRef {
         Field::new("digest", DataType::Utf8, true),
         // Timestamps
         Field::new("created", timestamp(), false),
+        // The site that created the object; null when it records none
+        Field::new("site", DataType::Utf8, true),
         Field::new("modified", timestamp(), false),
         // System
         // Shortest prefix of `id` unique among the attachments listed
@@ -90,6 +92,7 @@ pub(crate) fn attachment_rows(attachments: &[AttachmentRecord]) -> Result<Record
     let mut sizes = Int64Builder::with_capacity(len);
     let mut digests = StringBuilder::with_capacity(len, len * 16);
     let mut createds = TimestampMillisecondBuilder::with_capacity(len);
+    let mut sites = StringBuilder::new();
     let mut modifieds = TimestampMillisecondBuilder::with_capacity(len);
     let mut id_prefixes = StringBuilder::with_capacity(len, len * 4);
     let mut locators = StringBuilder::with_capacity(len, len * 44);
@@ -107,6 +110,7 @@ pub(crate) fn attachment_rows(attachments: &[AttachmentRecord]) -> Result<Record
         sizes.append_value(a.attrs.size as i64);
         digests.append_option(a.attrs.digest.as_deref());
         createds.append_value(marker(&a.id, "created", a.created_ms)?);
+        sites.append_option(a.site.as_deref());
         modifieds.append_value(marker(&a.id, "modified", a.modified_ms)?);
         let n = prefix_len.get(&a.id).copied().unwrap_or(a.id.len());
         id_prefixes.append_value(a.id.chars().take(n).collect::<String>());
@@ -125,6 +129,7 @@ pub(crate) fn attachment_rows(attachments: &[AttachmentRecord]) -> Result<Record
             Arc::new(sizes.finish()),
             Arc::new(digests.finish()),
             Arc::new(createds.finish().with_timezone("UTC")),
+            Arc::new(sites.finish()),
             Arc::new(modifieds.finish().with_timezone("UTC")),
             Arc::new(id_prefixes.finish()),
             Arc::new(locators.finish()),

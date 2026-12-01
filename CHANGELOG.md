@@ -28,7 +28,9 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   account's Gage on one machine. The name is the `site.name` setting, and it is
   written to a `site` file of the object when the object is created. An edit,
   a merge, and a delete keep it, so it says where an object was created
-  wherever the object is held. An object from an earlier release has no site
+  wherever the object is held. An object from an earlier release has no site.
+  The `session`, `note`, `issue`, `scan`, `dataset`, `attachment`, and `share`
+  tables have a `site` column, which is null where the object records no site
 
 ## [0.7.0]
 

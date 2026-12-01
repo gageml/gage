@@ -141,6 +141,10 @@ A command that creates an object fails when the config file sets no name, and
 the error says to run `gage init`. A command that creates nothing runs without
 one. An object created before sites were recorded has no site.
 
+The `site` column of the `session`, `note`, `issue`, `scan`, `dataset`,
+`attachment`, and `share` tables of [`gage query`](/commands/query) holds the
+name, and it is null for an object that has no site.
+
 The site is the one the config file names, whichever store a command writes: a
 [project store](#project-config) and a store that `GAGE_STORE` names record the
 same site as the store under the Gage home.
