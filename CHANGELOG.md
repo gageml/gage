@@ -40,6 +40,10 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 
 ### Enhancements
 
+- `gage backup` with no argument backs up to every backup remote. It used to
+  fail when more than one existed. It also takes several remotes or URLs. When
+  a remote fails, the rest are still backed up and the command exits with an
+  error that names each remote it did not complete
 - Every object records the site that created it. A site is one Gage setup: one
   account's Gage on one machine. The name is the `site.name` setting, and it is
   written to a `site` file of the object when the object is created. An edit,

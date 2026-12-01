@@ -7,22 +7,28 @@ description:
 
 The `gage backup` command backs up the store. It adds every session from each
 configured native source to the store, then sends every object, tag, and key to
-a remote added with `gage remote add --backup`. Restoring is
+each remote added with `gage remote add --backup`. Restoring is
 [`gage pull`](/commands/pull).
 
 ```cli
-gage backup [OPTIONS] [REPOSITORY]
+gage backup [OPTIONS] [REPOSITORY]...
 ```
 
-`REPOSITORY` is a backup remote, or any Git URL or path. It is optional when
-exactly one backup remote exists.
+`REPOSITORY` is a backup remote, or any Git URL or path. More than one may be
+given. With none given, the store is backed up to every backup remote.
+
+The remotes are backed up one after another. The sources are read once, before
+the first remote. Each remote has its own preview, and a replacement or a
+deletion is confirmed for each remote. When a remote fails, the remaining
+remotes are still backed up, and the command then exits with an error that
+names each remote it did not complete.
 
 | Option                  | Description                                                        |
 | ----------------------- | ------------------------------------------------------------------ |
 | `-N, --native <SOURCE>`     | Add sessions from this source before the backup (repeatable). Replaces the configured `backup.native` list for this run. |
 | `-S, --stored`          | Back up stored sessions only. No source is read first.            |
-| `--force`               | Replace diverged objects and tags on the remote                    |
-| `--prune`               | Delete objects and tags that are only on the remote                |
+| `--force`               | Replace diverged objects and tags on each remote                   |
+| `--prune`               | Delete objects and tags that are only on a remote                  |
 | `-y, --yes`             | Skip confirmation prompt                                           |
 
 A source is `SCHEME:PATH` or a configured name, as described in

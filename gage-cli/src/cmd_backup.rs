@@ -1,4 +1,11 @@
-//! `gage backup`: send the whole store to a backup remote.
+//! `gage backup`: send the whole store to its backup remotes.
+//!
+//! A run with no argument backs up to every remote that carries the
+//! backup flag, and a run with arguments backs up to each one named.
+//! The remotes are taken in turn, each with its own preview and its
+//! own confirmation of a replacement or a deletion. A remote that
+//! fails does not stop the run: the rest are still backed up and the
+//! command then fails naming each remote that was not completed.
 //!
 //! Every session in each configured source is added to the store
 //! first, so the backup covers what the sources hold as well as what
@@ -26,13 +33,13 @@
 //! and reported as an error because the backup is incomplete;
 //! `--force` replaces the remote's commit.
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use clap::Args;
 use cliclack as cli;
 use gage_core::config::Config;
 use gage_core::uuid::short_uuid;
 use gage_store::{
-    OBJECT_REFS, PushSet, RemoteDiff, RemoteStore, Repository, Store, StoreError, TAG_REFS,
+    OBJECT_REFS, PushSet, Remote, RemoteDiff, RemoteStore, Repository, Store, StoreError, TAG_REFS,
 };
 
 use crate::cmd_session;
@@ -46,11 +53,13 @@ const LIST_CAP: usize = 10;
 
 #[derive(Args)]
 pub struct BackupArgs {
-    /// Backup remote or URL
+    /// Backup remotes or URLs (default all backup remotes)
     ///
-    /// A remote added with `gage remote add --backup`, or any Git URL
-    /// or path. Optional when exactly one backup remote exists
-    repository: Option<String>,
+    /// Each is a remote added with `gage remote add --backup`, or any
+    /// Git URL or path. With none given, store is backed up to every
+    /// backup remote
+    #[arg(value_name = "REPOSITORY")]
+    repositories: Vec<String>,
 
     /// Add sessions from SOURCE before backup (repeatable)
     ///
@@ -104,17 +113,69 @@ pub async fn main(args: BackupArgs) -> Result<(), CliError> {
     } else {
         args.native.clone()
     };
-    let max_bytes = config.storage.max_session_size.bytes();
     let store = Store::open(&gage_store::store_path()).context("gage backup")?;
     let remotes = RemoteStore::from(&store);
     let known = remotes.list().context("gage backup")?;
-    let backups: Vec<&str> = known
-        .iter()
-        .filter(|r| r.backup)
-        .map(|r| r.name.as_str())
-        .collect();
-    let repository = match &args.repository {
-        Some(arg) => match known.iter().find(|r| &r.name == arg) {
+    let targets = targets(&args.repositories, &known)?;
+    let names: Vec<&str> = targets.iter().map(Repository::name).collect();
+    let run = Run {
+        store: &store,
+        remotes: &remotes,
+        max_bytes: config.storage.max_session_size.bytes(),
+        force: args.force,
+        prune: args.prune,
+        yes: args.yes,
+    };
+
+    let mut failed: Vec<&str> = Vec::new();
+    for (index, repository) in targets.iter().enumerate() {
+        // The first remote's dialog confirms the run and adds the
+        // sources, so the remotes after it start at their preview
+        let lead = (index == 0).then_some(Lead {
+            targets: &names,
+            sources: &sources,
+        });
+        match run.backup_to(repository, lead).await? {
+            Outcome::Complete => {}
+            Outcome::Stopped => break,
+            Outcome::Failed(error) if targets.len() == 1 => {
+                return Err(error.map_or_else(|| CliError::exit(1), CliError::from));
+            }
+            Outcome::Failed(error) => {
+                if let Some(error) = error {
+                    eprintln!("{error:#}");
+                }
+                failed.push(repository.name());
+            }
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(CliError::message(incomplete_message(&failed)))
+    }
+}
+
+/// The repositories a run backs up to: every backup remote when no
+/// argument is given, else each argument as a backup remote or as a
+/// Git URL or path. An argument given twice is one target.
+fn targets(args: &[String], known: &[Remote]) -> Result<Vec<Repository>, CliError> {
+    if args.is_empty() {
+        let all: Vec<Repository> = known
+            .iter()
+            .filter(|r| r.backup)
+            .map(|r| Repository::from_remote(&r.name))
+            .collect();
+        if all.is_empty() {
+            return Err(CliError::message(
+                "gage backup: a backup remote or URL is required; add one with gage remote add --backup",
+            ));
+        }
+        return Ok(all);
+    }
+    let mut targets = Vec::with_capacity(args.len());
+    for arg in args {
+        let repository = match known.iter().find(|r| &r.name == arg) {
             Some(found) if found.backup => Repository::from_remote(arg),
             Some(_) => {
                 return Err(CliError::message(format!(
@@ -122,109 +183,178 @@ pub async fn main(args: BackupArgs) -> Result<(), CliError> {
                 )));
             }
             None => Repository::from_url(arg).context("gage backup")?,
-        },
-        None => match backups.as_slice() {
-            [one] => Repository::from_remote(one),
-            [] => {
-                return Err(CliError::message(
-                    "gage backup: a backup remote or URL is required; add one with gage remote add --backup",
-                ));
-            }
-            many => {
-                return Err(CliError::message(format!(
-                    "gage backup: a remote argument is required; one of: {}",
-                    many.join(", ")
-                )));
-            }
-        },
-    };
-    let remote = repository.name();
-
-    // The dialog adds the sources, previews, and confirms; the push
-    // runs after it, so git's own output lands outside the dialog
-    let mut planned: Option<(RemoteDiff, PushSet)> = None;
-    dialog::run_async(&format!("Backup to {remote}"), || async {
-        if !sources.is_empty() {
-            dialog::step_list("Sources", sources.iter().cloned())?;
-        }
-        dialog::confirm(args.yes, false)?;
-        for source in &sources {
-            let added = cmd_session::add_all(&store, source, max_bytes).await?;
-            cli::log::info(added)?;
-        }
-        let diff = remotes
-            .diff_remote(&repository)
-            .map_err(|e| DialogError::Other(e.into()))?;
-        let set = push_set(&diff, args.force, args.prune);
-        cli::log::remark(summary_lines(&diff, &set).join("\n"))?;
-        if !diff.diverged.is_empty() {
-            let label = if args.force {
-                "Replacing diverged refs"
-            } else {
-                "Diverged refs (not sent)"
-            };
-            let lines = local_ref_lines(&store, &diff.diverged)
-                .map_err(|e| DialogError::Other(e.into()))?;
-            dialog::step_list(label, capped(lines))?;
-        }
-        if args.prune && !diff.remote_only.is_empty() {
-            let lines = diff.remote_only.iter().map(|name| remote_ref_line(name));
-            dialog::step_list("Deleting refs only on remote", capped(lines.collect()))?;
-        }
-        let destructive = !set.force.is_empty() || !set.delete.is_empty();
-        if destructive {
-            cli::log::warning(effect_lines(set.force.len(), set.delete.len(), remote).join("\n"))?;
-        }
-        if destructive && !args.yes {
-            cli::log::remark(dialog::IRREVERSIBLE)?;
-            let prompt = replace_prompt(set.force.len(), set.delete.len(), remote);
-            dialog::confirm_prompt(false, &prompt, false)?;
-        }
-        let message = if !set.is_empty() {
-            format!("Backing up {} to {remote}", count(set.len(), "ref"))
-        } else if diff.diverged.is_empty() && diff.behind.is_empty() {
-            format!("Everything up to date on {remote}")
-        } else {
-            format!("Nothing to send to {remote}")
         };
-        planned = Some((diff, set));
-        Ok(message.into())
-    })
-    .await?;
-    let Some((diff, set)) = planned else {
-        return Ok(());
-    };
-
-    if !set.is_empty() {
-        let approval = remotes
-            .approval_digest(&set.names())
-            .context("gage backup")?;
-        let status = remotes
-            .push(&repository, &set, &approval)
-            .context("gage backup")?;
-        if !status.success() {
-            return Err(CliError::message(format!(
-                "gage backup: backup to {remote} was rejected"
-            )));
+        if !targets.contains(&repository) {
+            targets.push(repository);
         }
-        let sent = set.send.len() + set.force.len();
-        if set.delete.is_empty() {
-            println!("Backed up {} to {remote}", count(sent, "ref"));
-        } else {
-            println!(
-                "Backed up {} to {remote}; deleted {}",
-                count(sent, "ref"),
-                count(set.delete.len(), "ref")
+    }
+    Ok(targets)
+}
+
+/// What every remote of one run shares.
+struct Run<'a> {
+    store: &'a Store,
+    remotes: &'a RemoteStore<'a>,
+    max_bytes: u64,
+    force: bool,
+    prune: bool,
+    yes: bool,
+}
+
+/// What the first remote's dialog shows and does for the whole run.
+struct Lead<'a> {
+    targets: &'a [&'a str],
+    sources: &'a [String],
+}
+
+/// How the backup to one remote ended.
+enum Outcome {
+    Complete,
+    /// The user declined or interrupted a prompt, which ends the run
+    Stopped,
+    /// The remote was not completed. The error is absent when the
+    /// dialog already printed it.
+    Failed(Option<anyhow::Error>),
+}
+
+impl Run<'_> {
+    /// Backs up to one remote. `Err` is a failure before the sources
+    /// were added, which ends the run; a failure after that is the
+    /// remote's own and is an `Outcome`.
+    async fn backup_to(
+        &self,
+        repository: &Repository,
+        lead: Option<Lead<'_>>,
+    ) -> Result<Outcome, CliError> {
+        let remote = repository.name();
+
+        // The dialog adds the sources, previews, and confirms; the push
+        // runs after it, so git's own output lands outside the dialog
+        let mut prepared = lead.is_none();
+        let mut planned: Option<(RemoteDiff, PushSet)> = None;
+        let shown = dialog::run_async(&format!("Backup to {remote}"), || async {
+            if let Some(lead) = &lead {
+                if lead.targets.len() > 1 {
+                    let targets = lead.targets.iter().map(ToString::to_string);
+                    dialog::step_list("Backup targets", targets)?;
+                }
+                if !lead.sources.is_empty() {
+                    dialog::step_list("Sources", lead.sources.iter().cloned())?;
+                }
+                dialog::confirm(self.yes, false)?;
+                for source in lead.sources {
+                    let added = cmd_session::add_all(self.store, source, self.max_bytes).await?;
+                    cli::log::info(added)?;
+                }
+                prepared = true;
+            }
+            let diff = self
+                .remotes
+                .diff_remote(repository)
+                .map_err(|e| DialogError::Other(e.into()))?;
+            let set = push_set(&diff, self.force, self.prune);
+            cli::log::remark(summary_lines(&diff, &set).join("\n"))?;
+            if !diff.diverged.is_empty() {
+                let label = if self.force {
+                    "Replacing diverged refs"
+                } else {
+                    "Diverged refs (not sent)"
+                };
+                let lines = local_ref_lines(self.store, &diff.diverged)
+                    .map_err(|e| DialogError::Other(e.into()))?;
+                dialog::step_list(label, capped(lines))?;
+            }
+            if self.prune && !diff.remote_only.is_empty() {
+                let lines = diff.remote_only.iter().map(|name| remote_ref_line(name));
+                dialog::step_list("Deleting refs only on remote", capped(lines.collect()))?;
+            }
+            let destructive = !set.force.is_empty() || !set.delete.is_empty();
+            if destructive {
+                cli::log::warning(
+                    effect_lines(set.force.len(), set.delete.len(), remote).join("\n"),
+                )?;
+            }
+            if destructive && !self.yes {
+                cli::log::remark(dialog::IRREVERSIBLE)?;
+                let prompt = replace_prompt(set.force.len(), set.delete.len(), remote);
+                dialog::confirm_prompt(false, &prompt, false)?;
+            }
+            let message = if !set.is_empty() {
+                format!("Backing up {} to {remote}", count(set.len(), "ref"))
+            } else if diff.diverged.is_empty() && diff.behind.is_empty() {
+                format!("Everything up to date on {remote}")
+            } else {
+                format!("Nothing to send to {remote}")
+            };
+            planned = Some((diff, set));
+            Ok(message.into())
+        })
+        .await;
+        if let Err(error) = shown {
+            return if prepared {
+                Ok(Outcome::Failed(None))
+            } else {
+                Err(error)
+            };
+        }
+        let Some((diff, set)) = planned else {
+            return Ok(Outcome::Stopped);
+        };
+        Ok(match self.send(repository, &diff, &set) {
+            Ok(()) => Outcome::Complete,
+            Err(error) => Outcome::Failed(Some(error)),
+        })
+    }
+
+    /// Pushes the planned set and prints what was sent. Diverged refs
+    /// left on the remote are an error, because the backup there is
+    /// incomplete.
+    fn send(
+        &self,
+        repository: &Repository,
+        diff: &RemoteDiff,
+        set: &PushSet,
+    ) -> anyhow::Result<()> {
+        let remote = repository.name();
+        if !set.is_empty() {
+            let approval = self
+                .remotes
+                .approval_digest(&set.names())
+                .context("gage backup")?;
+            let status = self
+                .remotes
+                .push(repository, set, &approval)
+                .context("gage backup")?;
+            if !status.success() {
+                bail!("gage backup: backup to {remote} was rejected");
+            }
+            let sent = set.send.len() + set.force.len();
+            if set.delete.is_empty() {
+                println!("Backed up {} to {remote}", count(sent, "ref"));
+            } else {
+                println!(
+                    "Backed up {} to {remote}; deleted {}",
+                    count(sent, "ref"),
+                    count(set.delete.len(), "ref")
+                );
+            }
+        }
+        if !self.force && !diff.diverged.is_empty() {
+            bail!(
+                "gage backup: {} on {remote} diverge from store and were not sent (replace with 'gage backup --force {remote}')",
+                count(diff.diverged.len(), "ref")
             );
         }
+        Ok(())
     }
-    if !args.force && !diff.diverged.is_empty() {
-        return Err(CliError::message(format!(
-            "gage backup: {} on {remote} diverge from store and were not sent (replace with 'gage backup --force {remote}')",
-            count(diff.diverged.len(), "ref")
-        )));
-    }
-    Ok(())
+}
+
+/// The error of a run over several remotes that left some incomplete.
+fn incomplete_message(failed: &[&str]) -> String {
+    format!(
+        "gage backup: backup did not complete for {}",
+        failed.join(", ")
+    )
 }
 
 /// What the push changes on the remote: new and updated refs always,
@@ -366,6 +496,70 @@ mod tests {
             same: 4,
             withheld: 0,
         }
+    }
+
+    fn remote(name: &str, backup: bool) -> Remote {
+        Remote {
+            name: name.to_string(),
+            url: format!("/srv/{name}.git"),
+            backup,
+            push: Vec::new(),
+            fetch: Vec::new(),
+        }
+    }
+
+    fn message(result: Result<Vec<Repository>, CliError>) -> String {
+        match result {
+            Err(CliError::Exit {
+                message: Some(message),
+                ..
+            }) => message,
+            _ => panic!("expected an error with a message"),
+        }
+    }
+
+    #[test]
+    fn targets_are_every_backup_remote_unless_some_are_named() {
+        let known = [
+            remote("nas", true),
+            remote("team", false),
+            remote("offsite", true),
+        ];
+        let named =
+            |names: &[&str]| -> Vec<String> { names.iter().map(ToString::to_string).collect() };
+
+        assert_eq!(
+            targets(&[], &known).ok().unwrap(),
+            vec![
+                Repository::from_remote("nas"),
+                Repository::from_remote("offsite")
+            ]
+        );
+        assert!(message(targets(&[], &known[1..2])).contains("a backup remote or URL is required"));
+
+        let url = "https://example.com/backup.git";
+        assert_eq!(
+            targets(&named(&["offsite", url, "offsite"]), &known)
+                .ok()
+                .unwrap(),
+            vec![
+                Repository::from_remote("offsite"),
+                Repository::from_url(url).unwrap()
+            ],
+            "a target named twice is backed up once"
+        );
+        assert!(
+            message(targets(&named(&["nas", "team"]), &known))
+                .contains("remote team is not a backup target")
+        );
+    }
+
+    #[test]
+    fn incomplete_message_names_each_remote_not_completed() {
+        assert_eq!(
+            incomplete_message(&["nas", "offsite"]),
+            "gage backup: backup did not complete for nas, offsite"
+        );
     }
 
     #[test]
