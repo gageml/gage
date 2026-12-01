@@ -24,7 +24,7 @@ pub enum StoreCommand {
     /// Create Gage store
     ///
     /// Creates a bare Git repository at `$GAGE_STORE` when that is
-    /// set, else at the store a project config names, else at
+    /// set, else at the store that store.path of config names, else at
     /// `$GAGE_HOME/store.git`. Running it on an existing store is
     /// harmless.
     Init,

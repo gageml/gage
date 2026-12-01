@@ -40,6 +40,17 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 
 ### Enhancements
 
+- A project config, `.gage/config.toml` under a project directory, takes every
+  setting that the user config takes. It used to take the `native` and `store`
+  tables alone, and a command failed on any other. Each project config between
+  the home directory and the current directory is applied over the user config,
+  the nearest last. A single value and a list replace the earlier one, and
+  named entries such as `native.<name>` and `drivers.<driver>.models.<size>`
+  join the earlier ones. `gage config list` and `gage config get` show the
+  result
+- The user config takes `store.path`, as a path under the Gage home.
+  `gage status` marks a store that the setting selected with `(store.path)`,
+  which replaces `(project config)`
 - `gage backup` with no argument backs up to every backup remote. It used to
   fail when more than one existed. It also takes several remotes or URLs. When
   a remote fails, the rest are still backed up and the command exits with an

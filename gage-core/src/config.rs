@@ -148,7 +148,11 @@ pub fn display_user_config_path() -> String {
     crate::path::shorten_home(&user_config_path())
 }
 
-/// Contents of a single `.gage/config.toml`.
+/// The settings of Gage. One schema describes every config file: the
+/// user config, `<gage_home>/config.toml`, and each project config,
+/// `<project>/.gage/config.toml`. A value of this type is one file
+/// read alone, or the settings in effect for a directory, which
+/// [`Config::load_in`] builds from every file that applies there.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -172,12 +176,17 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "SiteConfig::is_unnamed")]
     pub site: SiteConfig,
 
+    #[serde(default, skip_serializing_if = "StoreConfig::is_unset")]
+    pub store: StoreConfig,
+
     /// Names for native sources, one `name = "source"` entry each
     /// under `[native]`. A name is accepted wherever a source is and
     /// is read as its source, which is `SCHEME:PATH` or a scheme
     /// alone. A name is looked up before a scheme. The name
     /// [`DEFAULT_NATIVE`] is the source a command reads when it is
-    /// given none.
+    /// given none. Each source is as its file wrote it: a relative
+    /// path in a project config is under that project's directory, so
+    /// a reader places it with the [`ConfigLayer`] that sets it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub native: BTreeMap<String, String>,
 }
@@ -187,76 +196,183 @@ pub struct Config {
 /// in the table is a name a user chose.
 pub const DEFAULT_NATIVE: &str = "default";
 
-/// Contents of a project config file, `<project>/.gage/config.toml`.
-/// A project sets native sources and its store and nothing else, so a
-/// file with any other table does not load.
-#[derive(Debug, Default, Clone, Deserialize)]
+/// The `[store]` table.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ProjectConfig {
-    /// The `[native]` table, as [`Config::native`] holds it
-    #[serde(default)]
-    pub native: BTreeMap<String, String>,
-
-    #[serde(default)]
-    pub store: ProjectStoreConfig,
-}
-
-/// The `[store]` table of a project config.
-#[derive(Debug, Default, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectStoreConfig {
-    /// The project's store, as written: a path relative to the
-    /// project directory that names a place under its `.gage`
-    /// directory. [`project_store`] reads it as a full path.
+pub struct StoreConfig {
+    /// The store, as written: a path that names a place under the
+    /// `.gage` directory of the config file that sets it, such as
+    /// `.gage/store.git`. [`config_store`] reads it as a full path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
 }
 
-impl ProjectConfig {
-    pub fn load_from(path: &Path) -> io::Result<Self> {
-        let text = fs::read_to_string(path)?;
-        toml::from_str(&text).map_err(io::Error::other)
+impl StoreConfig {
+    fn is_unset(&self) -> bool {
+        self.path.is_none()
     }
 }
 
-/// The store a project config names
+/// One config file of those that apply in a directory.
+#[derive(Debug, Clone)]
+pub struct ConfigLayer {
+    pub path: PathBuf,
+    /// True for the user config and false for a project config
+    pub user: bool,
+    /// The settings the file sets itself, and no others
+    pub table: toml::Table,
+    /// The file read alone: each setting it sets, and the default of
+    /// each setting it does not
+    pub config: Config,
+}
+
+impl ConfigLayer {
+    /// Read the config file at `path`. The file is checked against the
+    /// schema alone, so the error names the file and the place in it.
+    /// A missing file sets nothing.
+    pub fn read(path: &Path, user: bool) -> io::Result<Self> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(reading(path, &e)),
+        };
+        let config: Config = toml::from_str(&text).map_err(|e| reading(path, &e))?;
+        let table: toml::Table = toml::from_str(&text).map_err(|e| reading(path, &e))?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            user,
+            table,
+            config,
+        })
+    }
+
+    /// The directory that holds the file: the gage home for the user
+    /// config, and `<project>/.gage` for a project config.
+    pub fn gage_dir(&self) -> &Path {
+        self.path
+            .parent()
+            .expect("a config file should be in a directory")
+    }
+
+    /// The directory a relative path in a project config is under,
+    /// which is the one that holds `.gage`. The user config has none.
+    pub fn project_dir(&self) -> Option<&Path> {
+        if self.user {
+            None
+        } else {
+            self.gage_dir().parent()
+        }
+    }
+
+    /// Whether the file itself sets the setting with the dotted name
+    /// `name`.
+    pub fn sets(&self, name: &str) -> bool {
+        let mut keys = name.split('.');
+        let first = keys.next().expect("split should yield >= one substr");
+        let mut at = self.table.get(first);
+        for key in keys {
+            at = at.and_then(|value| value.get(key));
+        }
+        at.is_some()
+    }
+}
+
+fn reading(path: &Path, error: &dyn fmt::Display) -> io::Error {
+    io::Error::other(format!(
+        "reading {}: {error}",
+        crate::path::shorten_home(path)
+    ))
+}
+
+/// The config files that apply in `start`, outermost first: the user
+/// config, then each project config found walking up from `start`,
+/// from the outermost in. The user config is present whether or not
+/// its file exists.
+pub fn config_layers(start: &Path) -> io::Result<Vec<ConfigLayer>> {
+    let mut layers = vec![ConfigLayer::read(&user_config_path(), true)?];
+    layers.extend(project_layers(start)?);
+    Ok(layers)
+}
+
+/// The project configs that apply in `start`, outermost first.
+pub fn project_layers(start: &Path) -> io::Result<Vec<ConfigLayer>> {
+    project_config_paths(start)
+        .into_iter()
+        .rev()
+        .map(|path| ConfigLayer::read(&path, false))
+        .collect()
+}
+
+/// Apply the settings of `over` to `base`. A table is merged key by
+/// key, so a named entry of `over` joins those of `base` and replaces
+/// the entry of the same name. Any other value replaces the value of
+/// `base` whole, a list included: a list that combined could only
+/// grow, and a nearer file could then never shorten it. `path` is the
+/// dotted name of the table being merged, one key per element.
+fn merge_tables(base: &mut toml::Table, over: &toml::Table, path: &mut Vec<String>) {
+    for (key, value) in over {
+        path.push(key.clone());
+        match (base.get_mut(key), value) {
+            (Some(toml::Value::Table(base)), toml::Value::Table(over)) if !is_param_value(path) => {
+                merge_tables(base, over, path);
+            }
+            _ => {
+                base.insert(key.clone(), value.clone());
+            }
+        }
+        path.pop();
+    }
+}
+
+/// Whether `path` names one param of a scanner or of a filter:
+/// `scanners.<name>.params.<param>`. A param is one value to the
+/// scanner that declares it, so a param that is a table is replaced
+/// whole.
+fn is_param_value(path: &[String]) -> bool {
+    matches!(path, [section, _, params, _]
+        if (section == "scanners" || section == "filters") && params == "params")
+}
+
+/// The store a config file names
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectStore {
+pub struct ConfigStore {
     /// The config file that names the store
     pub config: PathBuf,
-    /// The store, under the `.gage` directory that holds `config`
+    /// The store, under the directory that holds `config`
     pub path: PathBuf,
 }
 
-/// The store of the nearest project that names one, walking up from
-/// `start`. A project config that does not load is an error, and so
-/// is a `store.path` that names a place outside the project's `.gage`
-/// directory: a project config arrives with a cloned repository, and
-/// it must not point a command at a store elsewhere on the machine.
-/// A config above the one that names the store is not read.
-pub fn project_store(start: &Path) -> io::Result<Option<ProjectStore>> {
-    for config in project_config_paths(start) {
-        let at = |e: &dyn fmt::Display| io::Error::other(format!("{}: {e}", config.display()));
-        let Some(written) = ProjectConfig::load_from(&config)
-            .map_err(|e| at(&e))?
-            .store
-            .path
-        else {
+/// The store that the nearest config file to `start` names, among the
+/// files that apply there. A config that does not load is an error,
+/// and so is a `store.path` that names a place outside the `.gage`
+/// directory of its file: a project config arrives with a cloned
+/// repository, and it must not point a command at a store elsewhere
+/// on the machine.
+pub fn config_store(start: &Path) -> io::Result<Option<ConfigStore>> {
+    store_of(&config_layers(start)?)
+}
+
+/// The store that the last of `layers` to set `store.path` names.
+fn store_of(layers: &[ConfigLayer]) -> io::Result<Option<ConfigStore>> {
+    for layer in layers.iter().rev() {
+        let Some(written) = &layer.config.store.path else {
             continue;
         };
-        let project_dir = config
-            .parent()
-            .and_then(Path::parent)
-            .expect("a project config should be at <project>/.gage/config.toml");
-        let path = project_store_path(project_dir, &written).map_err(|e| at(&e))?;
-        return Ok(Some(ProjectStore { config, path }));
+        let path = store_path_under(layer.gage_dir(), written)
+            .map_err(|e| io::Error::other(format!("{}: {e}", layer.path.display())))?;
+        return Ok(Some(ConfigStore {
+            config: layer.path.clone(),
+            path,
+        }));
     }
     Ok(None)
 }
 
-/// `written` placed under `project_dir`, when it names a place under
-/// the project's `.gage` directory. The check is on the path as
-/// written, so `..` is refused wherever it appears.
-fn project_store_path(project_dir: &Path, written: &Path) -> Result<PathBuf, String> {
+/// `written` placed under `gage_dir`, when it names a place under the
+/// `.gage` directory of its config file. The leading `.gage` stands
+/// for `gage_dir`, wherever `GAGE_HOME` puts the user's. The check is
+/// on the path as written, so `..` is refused wherever it appears.
+fn store_path_under(gage_dir: &Path, written: &Path) -> Result<PathBuf, String> {
     let parts: Vec<Component<'_>> = written
         .components()
         .filter(|part| *part != Component::CurDir)
@@ -268,12 +384,12 @@ fn project_store_path(project_dir: &Path, written: &Path) -> Result<PathBuf, Str
             .all(|part| matches!(part, Component::Normal(_)));
     if !under_gage_dir {
         return Err(format!(
-            "store.path: {} is not a path under the project's .gage directory, such as \
-             .gage/store.git",
+            "store.path: {} is not a path under the .gage directory of its config file, such \
+             as .gage/store.git",
             written.display()
         ));
     }
-    Ok(project_dir.join(parts.iter().collect::<PathBuf>()))
+    Ok(gage_dir.join(parts.iter().skip(1).collect::<PathBuf>()))
 }
 
 /// Set `name` to `source` in the `[native]` table of the config file
@@ -670,10 +786,29 @@ impl FilterConfig {
 }
 
 impl Config {
-    /// Load the user config from the default path. Returns defaults if
-    /// the file does not exist.
-    pub fn load_user() -> io::Result<Self> {
-        Self::load_from(&user_config_path())
+    /// Load the settings in effect in the current directory.
+    pub fn load() -> io::Result<Self> {
+        Self::load_in(&env::current_dir()?)
+    }
+
+    /// Load the settings in effect in `start`: the user config, with
+    /// each project config found walking up from `start` applied over
+    /// it, from the outermost in. A file that does not load is the
+    /// error, and names itself.
+    pub fn load_in(start: &Path) -> io::Result<Self> {
+        Self::from_layers(&config_layers(start)?)
+    }
+
+    /// The settings in effect given `layers`, outermost first. Each
+    /// layer is applied over those before it: a single value and a
+    /// list replace the earlier one, and named entries join the
+    /// earlier ones.
+    pub fn from_layers(layers: &[ConfigLayer]) -> io::Result<Self> {
+        let mut merged = toml::Table::new();
+        for layer in layers {
+            merge_tables(&mut merged, &layer.table, &mut Vec::new());
+        }
+        merged.try_into().map_err(io::Error::other)
     }
 
     pub fn load_from(path: &Path) -> io::Result<Self> {
@@ -846,11 +981,36 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    use std::io;
+    use std::path::Path;
+
     use super::{
-        Config, DEFAULT_NATIVE, ProjectConfig, project_config_paths, project_store,
+        Config, ConfigLayer, ConfigStore, DEFAULT_NATIVE, project_config_paths, project_layers,
         remove_native_source, rename_backup_native, rename_native_source, set_native_source,
+        store_of,
     };
     use serde_json as json;
+
+    /// The store the project configs that apply in `start` name
+    fn project_store(start: &Path) -> io::Result<Option<ConfigStore>> {
+        store_of(&project_layers(start)?)
+    }
+
+    /// The config in effect given the text of each file, outermost
+    /// first. The first is the user config.
+    fn layered(dir: &Path, texts: &[&str]) -> Config {
+        let layers: Vec<ConfigLayer> = texts
+            .iter()
+            .enumerate()
+            .map(|(depth, text)| {
+                let path = dir.join(format!("{depth}/.gage/config.toml"));
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, text).unwrap();
+                ConfigLayer::read(&path, depth == 0).unwrap()
+            })
+            .collect();
+        Config::from_layers(&layers).unwrap()
+    }
 
     #[test]
     fn default_driver_is_claude_until_the_config_names_one() {
@@ -871,29 +1031,110 @@ mod tests {
     }
 
     #[test]
-    fn a_project_config_holds_native_sources_and_a_store_and_nothing_else() {
+    fn every_config_file_is_read_with_the_one_schema() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        fs::write(&path, "[native]\ndefault = \"pi:sessions\"\n").unwrap();
-        let config = ProjectConfig::load_from(&path).unwrap();
-        assert_eq!(config.native[DEFAULT_NATIVE], "pi:sessions");
+        for user in [true, false] {
+            fs::write(
+                &path,
+                "[native]\ndefault = \"pi:sessions\"\n\n[backup]\nnative = [\"claude\"]\n\n\
+                 [store]\npath = \".gage/store.git\"\n",
+            )
+            .unwrap();
+            let layer = ConfigLayer::read(&path, user).unwrap();
+            assert_eq!(layer.config.native[DEFAULT_NATIVE], "pi:sessions");
+            assert_eq!(layer.config.backup.native, ["claude"]);
+            assert_eq!(
+                layer.config.store.path,
+                Some(PathBuf::from(".gage/store.git"))
+            );
+            assert!(layer.sets("backup.native") && layer.sets("store.path"));
+            assert!(!layer.sets("drivers.default") && !layer.sets("backup.other"));
 
-        fs::write(&path, "").unwrap();
-        let empty = ProjectConfig::load_from(&path).unwrap();
-        assert!(empty.native.is_empty());
-        assert_eq!(empty.store.path, None);
+            fs::write(&path, "[store]\nurl = \"x\"\n").unwrap();
+            let err = ConfigLayer::read(&path, user).unwrap_err().to_string();
+            assert!(
+                err.starts_with(&format!("reading {}: ", path.display())),
+                "{err}"
+            );
+            assert!(err.contains("unknown field `url`"), "{err}");
+        }
 
-        fs::write(&path, "[store]\npath = \".gage/store.git\"\n").unwrap();
-        let config = ProjectConfig::load_from(&path).unwrap();
-        assert_eq!(config.store.path, Some(PathBuf::from(".gage/store.git")));
+        let missing = ConfigLayer::read(&dir.path().join("none.toml"), true).unwrap();
+        assert!(missing.table.is_empty());
+    }
 
-        fs::write(&path, "[store]\nurl = \"x\"\n").unwrap();
-        let err = ProjectConfig::load_from(&path).unwrap_err().to_string();
-        assert!(err.contains("unknown field `url`"), "{err}");
+    #[test]
+    fn a_nearer_config_replaces_a_value_and_a_list_and_joins_named_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = r#"
+[site]
+name = "ada@engine"
 
-        fs::write(&path, "[drivers]\ndefault = \"pi\"\n").unwrap();
-        let err = ProjectConfig::load_from(&path).unwrap_err().to_string();
-        assert!(err.contains("unknown field `drivers`"), "{err}");
+[drivers]
+default = "claude"
+
+[drivers.claude.models]
+small = "user-small"
+large = "user-large"
+
+[backup]
+native = ["claude", "pi"]
+
+[scanners]
+enable = ["a", "b"]
+disable = ["noisy"]
+
+[scanners.general.params]
+depth = 1
+shape = { kind = "wide", rows = 3 }
+
+[native]
+work = "pi:~/work"
+old = "codex"
+"#;
+        let outer = r#"
+[backup]
+native = ["claude"]
+
+[scanners]
+disable = []
+
+[scanners.general.params]
+shape = { kind = "tall" }
+
+[drivers.claude.models]
+small = "project-small"
+
+[native]
+work = "pi:sessions"
+"#;
+        let inner = "[site]\nname = \"lab\"\n\n[storage]\nmax_session_size = \"1MB\"\n";
+
+        let config = layered(dir.path(), &[user, outer, inner]);
+        assert_eq!(config.site.name.as_deref(), Some("lab"));
+        assert_eq!(config.storage.max_session_size.bytes(), 1024 * 1024);
+        assert_eq!(config.drivers.default, "claude");
+        assert_eq!(config.backup.native, ["claude"]);
+        assert_eq!(config.scanners.enable, ["a", "b"]);
+        assert!(config.scanners.disable.is_empty());
+        assert_eq!(config.issues.related_threshold, 0.2);
+
+        let models = &config.drivers.entries["claude"].models;
+        assert_eq!(models.small.as_deref(), Some("project-small"));
+        assert_eq!(models.large.as_deref(), Some("user-large"));
+        assert_eq!(config.native["work"], "pi:sessions");
+        assert_eq!(config.native["old"], "codex");
+
+        // A param the nearer file leaves alone stays, and a param that
+        // is a table is replaced whole
+        let params = config.scanners.params("general").unwrap();
+        assert_eq!(params["depth"], json::json!(1));
+        assert_eq!(params["shape"], json::json!({ "kind": "tall" }));
+
+        let alone = layered(dir.path(), &[user]);
+        assert_eq!(alone.backup.native, ["claude", "pi"]);
+        assert_eq!(alone.scanners.disable, ["noisy"]);
     }
 
     #[test]
@@ -1033,14 +1274,28 @@ mod tests {
             outer.join(".gage/trial/store.git")
         );
 
-        // The config above the one that names the store is not read
+        // Every config that applies is read, so one that does not
+        // load is an error wherever the store is named
         fs::write(&outer_config, "not toml").unwrap();
-        assert!(project_store(&inner).is_ok());
-        let err = project_store(&outer).unwrap_err().to_string();
-        assert!(
-            err.starts_with(&outer_config.display().to_string()),
-            "{err}"
-        );
+        for start in [&inner, &outer] {
+            let err = project_store(start).unwrap_err().to_string();
+            assert!(
+                err.starts_with(&format!("reading {}: ", outer_config.display())),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_user_config_names_a_store_under_the_gage_home() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.toml");
+        fs::write(&path, "[store]\npath = \".gage/trial/store.git\"\n").unwrap();
+        let user = ConfigLayer::read(&path, true).unwrap();
+        let store = store_of(std::slice::from_ref(&user)).unwrap().unwrap();
+        assert_eq!(store.config, path);
+        assert_eq!(store.path, home.path().join("trial/store.git"));
+        assert_eq!(user.project_dir(), None);
     }
 
     #[test]

@@ -146,8 +146,7 @@ fn install_dialog(args: &InitArgs) -> Result<DialogResult, DialogError> {
     if scanners {
         // The rest of the setup stands without scanners, and the
         // warning names the command that installs them later
-        let config = Config::load_user()
-            .map_err(|e| DialogError::Other(anyhow::anyhow!("reading config: {e}")))?;
+        let config = Config::load().map_err(|e| DialogError::Other(e.into()))?;
         match cmd_scanner::install_gage_scanners(&config) {
             Ok(done) => cli::log::success(done)?,
             Err(DialogError::Failed(reason)) => cli::log::warning(format!(

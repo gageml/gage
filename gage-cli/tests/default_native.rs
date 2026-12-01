@@ -78,10 +78,46 @@ fn a_project_config_replaces_the_default_native_source_of_the_user_config() {
 }
 
 #[test]
-fn a_project_config_that_sets_anything_but_native_stops_commands() {
+fn a_project_config_sets_any_setting_over_the_user_config() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(
+        home.path().join("config.toml"),
+        "[backup]\nnative = [\"claude\", \"pi\"]\n\n[issues]\nrelated_threshold = 0.5\n\n\
+         [drivers.claude.models]\nsmall = \"user-small\"\nlarge = \"user-large\"\n",
+    )
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let project = project(
+        root.path(),
+        "[backup]\nnative = [\"claude\"]\n\n[drivers.claude.models]\nsmall = \"project-small\"\n",
+    );
+
+    let get = |cwd: &Path, name: &str| {
+        let (code, stdout, stderr) = run(home.path(), cwd, &["config", "get", name]);
+        assert_eq!(code, 0, "{stderr}");
+        stdout.trim_end().to_string()
+    };
+    // A list is replaced, a named entry joins the user's, and a
+    // setting the project leaves alone is the user's
+    assert_eq!(get(&project.join("sub"), "backup.native"), "[\"claude\"]");
+    assert_eq!(
+        get(&project, "drivers.claude.models.small"),
+        "project-small"
+    );
+    assert_eq!(get(&project, "drivers.claude.models.large"), "user-large");
+    assert_eq!(get(&project, "issues.related_threshold"), "0.5");
+    assert_eq!(get(root.path(), "backup.native"), "[\"claude\", \"pi\"]");
+    assert_eq!(
+        get(root.path(), "drivers.claude.models.small"),
+        "user-small"
+    );
+}
+
+#[test]
+fn a_project_config_that_does_not_fit_the_schema_stops_commands() {
     let home = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
-    let project = project(root.path(), "[drivers]\ndefault = \"pi\"\n");
+    let project = project(root.path(), "[backup]\nnative = \"claude\"\n");
     let (code, _stdout, stderr) = run(home.path(), &project, &["scanner", "list"]);
     assert_eq!(code, 1, "{stderr}");
     let config = project.join(".gage/config.toml");
@@ -89,7 +125,7 @@ fn a_project_config_that_sets_anything_but_native_stops_commands() {
         stderr.starts_with(&format!("reading {}: ", config.display())),
         "{stderr}"
     );
-    assert!(stderr.contains("unknown field `drivers`"), "{stderr}");
+    assert!(stderr.contains("expected a sequence"), "{stderr}");
 }
 
 #[test]

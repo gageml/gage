@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, anyhow, bail};
 use gage_core::config::{
-    Config, DriversConfig, ProjectConfig, ProjectStore, default_cache_root,
-    display_user_config_path, project_config_paths, project_store,
+    Config, ConfigLayer, ConfigStore, DriversConfig, config_layers, config_store,
+    default_cache_root, display_user_config_path, project_layers,
 };
 use gage_core::path::shorten_home;
 use gage_registry::driver::{
@@ -40,61 +40,85 @@ pub fn driver_registry() -> DriverRegistry {
 }
 
 /// Configure the process's drivers from the `drivers` and `native`
-/// settings of the user config and the `native` settings of the
-/// project configs: the default driver, the models each driver
-/// resolves its sizes to, and the names of native sources, of which
-/// `default` is the source a command reads when it is given none. A
-/// config that cannot be read, that names a default driver this build
-/// does not have, or that gives a name to something that is not a
-/// source, is the error.
+/// settings in effect in the current directory: the default driver,
+/// the models each driver resolves its sizes to, and the names of
+/// native sources, of which `default` is the source a command reads
+/// when it is given none. A config that cannot be read, that names a
+/// default driver this build does not have, or that gives a name to
+/// something that is not a source, is the error.
 pub fn configure_drivers() -> Result<(), CliError> {
-    let path = display_user_config_path();
-    let config = Config::load_user().with_context(|| format!("reading {path}"))?;
+    let layers = layers_here()?;
+    let config = Config::from_layers(&layers).context("config")?;
     set_driver_models(driver_models(&config.drivers))
-        .with_context(|| format!("{path}: drivers"))?;
+        .with_context(|| format!("{}: drivers", set_in(&layers, "drivers")))?;
     set_default_driver(&config.drivers.default)
-        .with_context(|| format!("{path}: drivers.default"))?;
-    let native = layered_native(&path, &config.native, project_native()?)?;
+        .with_context(|| format!("{}: drivers.default", set_in(&layers, "drivers.default")))?;
+    let user = layers.first().expect("the user config should be first");
+    let native = layered_native(
+        &display_user_config_path(),
+        &user.config.native,
+        project_native_of(&layers)?,
+    )?;
     set_native_names(native.into_iter().collect())
         .context("native")
         .map_err(CliError::from)
 }
 
-/// Name the store of the project the command runs in, when a project
-/// config between the current directory and the home directory sets
-/// one. A project config that does not load, or one whose store is
-/// outside the project, is an error, so that a command never falls
-/// back to the user's store and writes a project's data there.
+/// Name the store the command uses, when a config file that applies
+/// in the current directory sets one. A config that does not load, or
+/// one whose store is outside the `.gage` directory of its file, is
+/// an error, so that a command never falls back to the user's store
+/// and writes a project's data there.
 pub fn configure_store() -> Result<(), CliError> {
-    let Some(store) = project_store_here()? else {
+    let Some(store) = config_store_here()? else {
         return Ok(());
     };
-    gage_store::set_project_store(store.path)
-        .map_err(|set| anyhow!("project store is already {}", set.display()))
+    gage_store::set_config_store(store.path)
+        .map_err(|set| anyhow!("store is already {}", set.display()))
         .map_err(CliError::from)
 }
 
-/// Name the site objects are created at, from `site.name` of the
-/// user config. A config that names none is not an error here: every
-/// command that creates no object runs without one, and a create is
-/// refused with how to name it. A name the store cannot record is the
-/// error.
+/// Name the site objects are created at, from the `site.name` in
+/// effect in the current directory. A config that names none is not
+/// an error here: every command that creates no object runs without
+/// one, and a create is refused with how to name it. A name the store
+/// cannot record is the error.
 pub fn configure_site() -> Result<(), CliError> {
-    let path = display_user_config_path();
-    let config = Config::load_user().with_context(|| format!("reading {path}"))?;
+    let layers = layers_here()?;
+    let config = Config::from_layers(&layers).context("config")?;
     let Some(name) = config.site.name else {
         return Ok(());
     };
     gage_store::set_site(&name)
-        .with_context(|| format!("{path}: site.name"))
+        .with_context(|| format!("{}: site.name", set_in(&layers, "site.name")))
         .map_err(CliError::from)
 }
 
-/// The store of the nearest project that names one, walking up from
-/// the current directory.
-pub fn project_store_here() -> anyhow::Result<Option<ProjectStore>> {
+/// The config file whose value of the setting `name` is in effect,
+/// as an error names it: the nearest of `layers` that sets it, and
+/// the user config when none does.
+fn set_in(layers: &[ConfigLayer], name: &str) -> String {
+    let layer = layers
+        .iter()
+        .rev()
+        .find(|layer| layer.sets(name))
+        .or(layers.first())
+        .expect("the user config should be first");
+    shorten_home(&layer.path)
+}
+
+/// The store that the nearest config file names, among those that
+/// apply in the current directory.
+pub fn config_store_here() -> anyhow::Result<Option<ConfigStore>> {
     let cwd = env::current_dir().context("reading the current directory")?;
-    Ok(project_store(&cwd)?)
+    Ok(config_store(&cwd)?)
+}
+
+/// The config files that apply in the current directory, outermost
+/// first. The user config is first.
+fn layers_here() -> anyhow::Result<Vec<ConfigLayer>> {
+    let cwd = env::current_dir().context("reading the current directory")?;
+    Ok(config_layers(&cwd)?)
 }
 
 /// The `[native]` table of one project config
@@ -115,21 +139,28 @@ pub fn project_native() -> anyhow::Result<Vec<ProjectNative>> {
 }
 
 fn project_native_in(start: &Path) -> anyhow::Result<Vec<ProjectNative>> {
+    project_native_of(&project_layers(start)?)
+}
+
+/// The native sources of each project config among `layers`, in the
+/// order given.
+fn project_native_of(layers: &[ConfigLayer]) -> anyhow::Result<Vec<ProjectNative>> {
     let mut projects = Vec::new();
-    for path in project_config_paths(start).into_iter().rev() {
-        let shown = shorten_home(&path);
-        let config = ProjectConfig::load_from(&path).with_context(|| format!("reading {shown}"))?;
-        let project_dir = path
-            .parent()
-            .and_then(Path::parent)
-            .expect("a project config should be at <project>/.gage/config.toml");
+    for layer in layers {
+        let Some(project_dir) = layer.project_dir() else {
+            continue;
+        };
+        let shown = shorten_home(&layer.path);
         let mut sources = BTreeMap::new();
-        for (name, source) in config.native {
-            let source = anchor_source(&source, project_dir)
+        for (name, source) in &layer.config.native {
+            let source = anchor_source(source, project_dir)
                 .map_err(|e| anyhow!("{shown}: native.{name}: {e}"))?;
-            sources.insert(name, source);
+            sources.insert(name.clone(), source);
         }
-        projects.push(ProjectNative { path, sources });
+        projects.push(ProjectNative {
+            path: layer.path.clone(),
+            sources,
+        });
     }
     Ok(projects)
 }

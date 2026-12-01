@@ -105,7 +105,7 @@ Replaces the configured backup.native list for this run.\n\n{SOURCE_HELP}")
 }
 
 pub async fn main(args: BackupArgs) -> Result<(), CliError> {
-    let config = Config::load_user().context("gage backup")?;
+    let config = Config::load().context("gage backup")?;
     let sources: Vec<String> = if args.stored {
         Vec::new()
     } else if args.native.is_empty() {

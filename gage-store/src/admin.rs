@@ -61,15 +61,15 @@ pub(crate) const PRE_PUSH_HOOK: &str = include_str!("hooks/pre-push");
 /// Relative path of the pre-push hook inside the store.
 pub(crate) const PRE_PUSH_HOOK_PATH: &str = "hooks/pre-push";
 
-/// The store of the project this process runs in, once named
-static PROJECT_STORE: OnceLock<PathBuf> = OnceLock::new();
+/// The store a config file names for this process, once named
+static CONFIG_STORE: OnceLock<PathBuf> = OnceLock::new();
 
-/// Name the store of the project this process runs in, which
+/// Name the store that the config in effect names, which
 /// [`store_path`] returns when `GAGE_STORE` is not set. The path is
 /// fixed once set. Naming a different one afterwards is refused with
 /// the path already set.
-pub fn set_project_store(path: PathBuf) -> Result<(), PathBuf> {
-    let set = PROJECT_STORE.get_or_init(|| path.clone());
+pub fn set_config_store(path: PathBuf) -> Result<(), PathBuf> {
+    let set = CONFIG_STORE.get_or_init(|| path.clone());
     if *set == path {
         Ok(())
     } else {
@@ -137,16 +137,17 @@ pub(crate) const TEST_SITE: &str = "tester@testhost";
 pub enum StoreOrigin {
     /// The `GAGE_STORE` variable
     Variable,
-    /// A project config, through [`set_project_store`]
-    Project,
+    /// The `store.path` setting of a config file, through
+    /// [`set_config_store`]
+    Config,
     /// The Gage home
     Home,
 }
 
 /// Path to the default store: `$GAGE_STORE` when set, else the
-/// project's store when [`set_project_store`] named one, else
+/// store a config file names when [`set_config_store`] named one, else
 /// `<gage_home>/store.git`, located as [`locate`] does so a working
-/// tree names its repository. The variable and the project move the
+/// tree names its repository. The variable and the setting move the
 /// store alone; the cache, config, and everything else under the
 /// home stay where `GAGE_HOME` puts them.
 pub fn store_path() -> PathBuf {
@@ -161,12 +162,12 @@ pub fn store_origin() -> StoreOrigin {
 fn default_store() -> (PathBuf, StoreOrigin) {
     store_path_from(
         env::var_os("GAGE_STORE").as_deref(),
-        PROJECT_STORE.get().map(PathBuf::as_path),
+        CONFIG_STORE.get().map(PathBuf::as_path),
         &gage_home(),
     )
 }
 
-/// The store path for a `GAGE_STORE` value, a project's store, and a
+/// The store path for a `GAGE_STORE` value, a config's store, and a
 /// home, with what selected it.
 fn store_path_from(
     gage_store: Option<&OsStr>,
@@ -175,7 +176,7 @@ fn store_path_from(
 ) -> (PathBuf, StoreOrigin) {
     match (gage_store, project) {
         (Some(path), _) if !path.is_empty() => (PathBuf::from(path), StoreOrigin::Variable),
-        (_, Some(path)) => (path.to_path_buf(), StoreOrigin::Project),
+        (_, Some(path)) => (path.to_path_buf(), StoreOrigin::Config),
         _ => (home.join("store.git"), StoreOrigin::Home),
     }
 }
@@ -600,7 +601,7 @@ mod tests {
             store_path_from(Some(variable), None, home),
             (PathBuf::from("/v/store.git"), StoreOrigin::Variable)
         );
-        let in_project = (project.to_path_buf(), StoreOrigin::Project);
+        let in_project = (project.to_path_buf(), StoreOrigin::Config);
         assert_eq!(store_path_from(None, Some(project), home), in_project);
         assert_eq!(
             store_path_from(Some(OsStr::new("")), Some(project), home),

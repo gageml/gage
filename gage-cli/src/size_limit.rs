@@ -23,7 +23,7 @@ impl SizeLimitArgs {
     pub fn max_bytes(&self) -> io::Result<u64> {
         let configured = match self.max_size {
             Some(size) => size,
-            None => Config::load_user()?.storage.max_session_size,
+            None => Config::load()?.storage.max_session_size,
         };
         Ok(configured.bytes())
     }

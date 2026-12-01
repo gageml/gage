@@ -430,7 +430,7 @@ pub async fn show(args: IssueShowArgs) -> Result<(), CliError> {
     let sessions = run_query(&ctx, &sessions_sql)
         .await
         .context("gage issue show")?;
-    let threshold = Config::load_user()
+    let threshold = Config::load()
         .context("gage issue show")?
         .issues
         .related_threshold;

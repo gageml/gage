@@ -9,8 +9,8 @@ use anyhow::Context;
 use clap::{Args, Subcommand};
 use cliclack as cli;
 use gage_core::config::{
-    Config, DEFAULT_NATIVE, gage_home, project_gage_dirs, remove_native_source,
-    rename_backup_native, rename_native_source, set_native_source, user_config_path,
+    Config, DEFAULT_NATIVE, config_layers, gage_home, project_gage_dirs, remove_native_source,
+    rename_backup_native, rename_native_source, set_native_source,
 };
 use gage_core::path::shorten_home;
 use gage_registry::driver::DriverRegistry;
@@ -200,13 +200,13 @@ pub fn rename(args: NativeRenameArgs) -> Result<(), CliError> {
             cli::log::remark(format!(
                 "backup.native lists {} and is updated in {}",
                 args.name,
-                layers.user_file().shown()
+                layers.backup_shown()
             ))?;
         }
         dialog::confirm(args.yes, true)?;
         rename_native_source(&file.path, &args.name, &args.new_name).map_err(failed)?;
         if in_backup {
-            rename_backup_native(&layers.user_file().path, &args.name, &args.new_name)
+            rename_backup_native(&layers.backup_path, &args.name, &args.new_name)
                 .map_err(failed)?;
         }
         Ok(format!("Renamed native source {} to {}", args.name, args.new_name).into())
@@ -319,14 +319,17 @@ struct Set<'a> {
 }
 
 /// The config files that set native sources for the current
-/// directory, and the settings of the user config that refer to them
+/// directory, and the settings in effect there that refer to them
 struct Layers {
     /// Each file, innermost project first. The user config is last
     /// and is present whether or not its file exists.
     files: Vec<ConfigFile>,
-    /// The `backup.native` list of the user config
+    /// The `backup.native` list in effect
     backup: Vec<String>,
-    /// The `drivers.default` setting of the user config
+    /// The config file that sets `backup.native`: the nearest that
+    /// does, and the user config when none does
+    backup_path: PathBuf,
+    /// The `drivers.default` setting in effect
     default_driver: String,
     /// The project config `gage native add --project` writes
     project_path: PathBuf,
@@ -334,10 +337,17 @@ struct Layers {
 
 impl Layers {
     fn load() -> anyhow::Result<Self> {
-        let user_path = user_config_path();
-        let config = Config::load_from(&user_path)
-            .with_context(|| format!("reading {}", shorten_home(&user_path)))?;
         let cwd = env::current_dir().context("reading the current directory")?;
+        let layers = config_layers(&cwd)?;
+        let config = Config::from_layers(&layers)?;
+        let user = layers.first().expect("the user config should be first");
+        let backup_path = layers
+            .iter()
+            .rev()
+            .find(|layer| layer.sets("backup.native"))
+            .unwrap_or(user)
+            .path
+            .clone();
         let mut files: Vec<ConfigFile> = project_native()?
             .into_iter()
             .rev()
@@ -348,16 +358,22 @@ impl Layers {
             })
             .collect();
         files.push(ConfigFile {
-            path: user_path,
+            path: user.path.clone(),
             project: false,
-            sources: config.native,
+            sources: user.config.native.clone(),
         });
         Ok(Self {
             files,
             backup: config.backup.native,
+            backup_path,
             default_driver: config.drivers.default,
             project_path: project_config_target(&cwd),
         })
+    }
+
+    /// The file that sets `backup.native`, as a message names it
+    fn backup_shown(&self) -> String {
+        shorten_home(&self.backup_path)
     }
 
     fn user_file(&self) -> &ConfigFile {
@@ -423,7 +439,7 @@ impl Layers {
         if self.backup_needs(set.file, name) {
             anyhow::bail!(
                 "{name} is listed in backup.native of {}; remove it from that list first",
-                self.user_file().shown()
+                self.backup_shown()
             );
         }
         Ok(set)
@@ -561,7 +577,7 @@ mod tests {
     }
 
     /// A project at `/p` under a user config, with `backup` as the
-    /// user's `backup.native`
+    /// `backup.native` the user config sets
     fn layers(project: &[(&str, &str)], user: &[(&str, &str)], backup: &[&str]) -> Layers {
         Layers {
             files: vec![
@@ -569,6 +585,7 @@ mod tests {
                 file("/u/config.toml", false, user),
             ],
             backup: backup.iter().map(|name| name.to_string()).collect(),
+            backup_path: PathBuf::from("/u/config.toml"),
             default_driver: "claude".to_string(),
             project_path: PathBuf::from("/p/.gage/config.toml"),
         }

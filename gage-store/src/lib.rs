@@ -72,7 +72,7 @@ mod writer;
 
 pub use admin::{
     GcOutcome, HOOK_VERSION, InitOutcome, STORE_VERSION, StoreOrigin, StoreStatus, check_site_name,
-    init, init_with_cache_root, set_project_store, set_site, store_origin, store_path,
+    init, init_with_cache_root, set_config_store, set_site, store_origin, store_path,
 };
 pub use attachment::{
     AttachmentAddOutcome, AttachmentAttrs, AttachmentFile, AttachmentOutcome, AttachmentQuery,

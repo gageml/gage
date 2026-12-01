@@ -548,7 +548,7 @@ async fn publish_sessions(args: PublishRunArgs) -> Result<(), CliError> {
         return publish_batch(args).await;
     }
     let registry = FilterRegistry::load();
-    let config = Config::load_user().map_err(|e| fail(format!("reading config: {e}")))?;
+    let config = Config::load().map_err(|e| fail(e.to_string()))?;
     let specs = resolve_filter_specs("gage publish", &registry, &args.filter)?;
     let segments = args
         .segment
@@ -634,7 +634,7 @@ async fn publish_batch(args: PublishRunArgs) -> Result<(), CliError> {
     let store = Store::open(&gage_store::store_path()).map_err(|e| fail(e.to_string()))?;
     let publisher = Publisher::new(&store, FilterRegistry::load());
     let registry = publisher.filters();
-    let config = Config::load_user().map_err(|e| fail(format!("reading config: {e}")))?;
+    let config = Config::load().map_err(|e| fail(e.to_string()))?;
     let specs = resolve_filter_specs("gage publish", registry, &args.filter)?;
     let segments = args
         .segment
@@ -1143,7 +1143,7 @@ async fn init(args: InitArgs) -> Result<(), CliError> {
     let store = Store::open(&gage_store::store_path()).map_err(|e| fail(e.to_string()))?;
     let publisher = Publisher::new(&store, FilterRegistry::load());
     let registry = publisher.filters();
-    let config = Config::load_user().map_err(|e| fail(format!("reading config: {e}")))?;
+    let config = Config::load().map_err(|e| fail(e.to_string()))?;
     let mut filter_args = args.filter.clone();
     if let Some(share) = &args.for_share {
         for name in filters_for_share("gage publish init", &store, registry, share)? {

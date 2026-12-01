@@ -289,8 +289,8 @@ async fn add_from_scanners(
         .resolve_id(dataset_prefix)
         .map_err(|e| DialogError::Failed(format!("--dataset {dataset_prefix}: {e}")))?;
     let registry = ScannerRegistry::load();
-    let config = Config::load_user()
-        .map_err(|e| DialogError::Failed(format!("gage attachment add: reading config: {e}")))?;
+    let config =
+        Config::load().map_err(|e| DialogError::Failed(format!("gage attachment add: {e}")))?;
     let selected = scanner_spec::resolve(&registry, names).map_err(DialogError::Failed)?;
     let mut compiled = Vec::with_capacity(selected.len());
     for resolved in &selected {

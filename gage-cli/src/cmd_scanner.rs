@@ -151,7 +151,7 @@ pub fn run(command: ScannerCommand) -> Result<(), CliError> {
 }
 
 fn list(args: ScannerListArgs) -> Result<(), CliError> {
-    let config = Config::load_user().context("gage scanner list")?;
+    let config = Config::load().context("gage scanner list")?;
     if args.outdated {
         return list_outdated(&config);
     }
@@ -248,7 +248,7 @@ fn scanner_table(rows: &[Row]) -> Table {
 /// The scanners of scanner source that match every term, with the
 /// installed version of each.
 fn search(args: ScannerSearchArgs) -> Result<(), CliError> {
-    let config = Config::load_user().context("gage scanner search")?;
+    let config = Config::load().context("gage scanner search")?;
     let catalog = read_source("gage scanner search", &config)?;
     let installed = ScannerSet::installed();
     let rows: Vec<[String; 4]> = catalog
@@ -355,7 +355,7 @@ fn read_source(command: &str, config: &Config) -> Result<ScannerSet, CliError> {
 }
 
 fn show(args: ScannerShowArgs) -> Result<(), CliError> {
-    let config = Config::load_user().context("gage scanner show")?;
+    let config = Config::load().context("gage scanner show")?;
     let registry = ScannerRegistry::load();
     // A registry name first, so the scanner shown is the one a scan
     // of that name runs
@@ -456,7 +456,7 @@ fn attrs_table(attrs: &[(&str, String)]) -> String {
 }
 
 fn install(args: ScannerInstallArgs) -> Result<(), CliError> {
-    let config = Config::load_user().context("gage scanner install")?;
+    let config = Config::load().context("gage scanner install")?;
     dialog::run("Install scanners", || {
         let _lock = catalog::lock().map_err(failed)?;
         let catalog = fetch_in_dialog(&config)?;
@@ -476,7 +476,7 @@ fn install(args: ScannerInstallArgs) -> Result<(), CliError> {
 }
 
 fn upgrade(args: ScannerUpgradeArgs) -> Result<(), CliError> {
-    let config = Config::load_user().context("gage scanner upgrade")?;
+    let config = Config::load().context("gage scanner upgrade")?;
     dialog::run("Upgrade scanners", || {
         let _lock = catalog::lock().map_err(failed)?;
         let catalog = fetch_in_dialog(&config)?;

@@ -1607,7 +1607,7 @@ fn delete_outro(deleted: usize, counts: &CascadeCounts) -> String {
 async fn run_scan(args: ScanRunArgs) -> Result<(), CliError> {
     let registry = ScannerRegistry::load();
     let store = open_store("gage scan")?;
-    let config = Config::load_user().context("gage scan: reading config")?;
+    let config = Config::load().context("gage scan")?;
 
     // The dialog settles the inputs and builds the dataset; the scan
     // itself runs after it, under the progress view or headless

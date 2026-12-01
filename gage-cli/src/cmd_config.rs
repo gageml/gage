@@ -9,15 +9,16 @@ use gage_core::config::{Config, user_config_path};
 use gage_session::ModelSizes;
 
 use crate::error::CliError;
-use crate::source::{driver_models, driver_registry, project_native, project_store_here};
+use crate::source::{config_store_here, driver_models, driver_registry, project_native};
 
 #[derive(Subcommand)]
 pub enum ConfigCommand {
     /// List effective configuration
     ///
     /// List effective configuration. Every setting is printed as
-    /// "name = value" with its working value, which is the value in
-    /// config file or the default when the file does not set it.
+    /// "name = value" with its working value in current directory:
+    /// the value of the nearest config file that sets it, or the
+    /// default when no file does.
     List,
 
     /// Show effective value of a setting
@@ -69,14 +70,13 @@ fn get(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Loads the user config and converts it to a TOML table so that
-/// every setting, set or defaulted, has a dotted name and a value.
-/// The native sources are those in effect in the current directory:
-/// each name a project config sets replaces the user's. A store that
-/// a project config names is the `store.path` setting, as a full
-/// path. The user config has no such setting.
+/// Loads the config in effect in the current directory and converts
+/// it to a TOML table so that every setting, set or defaulted, has a
+/// dotted name and a value. A native source that a project config
+/// sets with a relative path is shown under its project directory,
+/// and `store.path` is shown as the full path of the store.
 fn load_effective(verb: &str) -> Result<Table, CliError> {
-    let mut config = Config::load_user().with_context(|| format!("gage config {verb}"))?;
+    let mut config = Config::load().with_context(|| format!("gage config {verb}"))?;
     for project in project_native().with_context(|| format!("gage config {verb}"))? {
         config.native.extend(project.sources);
     }
@@ -84,7 +84,7 @@ fn load_effective(verb: &str) -> Result<Table, CliError> {
         Value::Table(t) => t,
         _ => unreachable!("Config serializes to a TOML table"),
     };
-    if let Some(store) = project_store_here().with_context(|| format!("gage config {verb}"))? {
+    if let Some(store) = config_store_here().with_context(|| format!("gage config {verb}"))? {
         let path = store.path.to_string_lossy().into_owned();
         let store = Table::from_iter([("path".to_string(), Value::String(path))]);
         table.insert("store".to_string(), Value::Table(store));

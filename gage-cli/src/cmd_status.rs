@@ -172,7 +172,7 @@ async fn write_counts(out: &mut String, problems: &mut Vec<String>) -> Result<()
     let path = gage_store::store_path();
     let origin = match gage_store::store_origin() {
         StoreOrigin::Variable => " (GAGE_STORE)",
-        StoreOrigin::Project => " (project config)",
+        StoreOrigin::Config => " (store.path)",
         StoreOrigin::Home => "",
     };
     w(out, format!("  Store:    {}{origin}", shorten_home(&path)));

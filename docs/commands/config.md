@@ -5,10 +5,10 @@ description:
   edit Gage configuration
 ---
 
-The `gage config` command manages Gage configuration. Config lives in one TOML
-file, `~/.gage/config.toml`. When `GAGE_HOME` is set, the file is
-`$GAGE_HOME/config.toml`. A project can set session sources and a store in a
-file of its own; see [Project config](#project-config).
+The `gage config` command manages Gage configuration. The user config is one
+TOML file, `~/.gage/config.toml`. When `GAGE_HOME` is set, the file is
+`$GAGE_HOME/config.toml`. A project can set any setting in a file of its own,
+which takes the same settings; see [Project config](#project-config).
 
 ```cli
 gage config <COMMAND>
@@ -22,11 +22,10 @@ List the effective configuration.
 gage config list
 ```
 
-Every setting is printed as `name = value` with its working value: the value in
-the config file, or the default when the file does not set it. A `native`
-setting that a [project config](#project-config) sets is printed with the
-project's value. A store that a project config names is printed as `store.path`
-with its full path.
+Every setting is printed as `name = value` with its working value in the
+current directory: the value of the nearest config file that sets it, or the
+default when no file does. See [Project config](#project-config). A store that
+a config file names is printed as `store.path` with its full path.
 
 ```toml
 backup.native = []
@@ -82,6 +81,7 @@ is created with default values before the editor opens.
 | `drivers.default`                | `"claude"`     | Driver that a scanner agent model with no scheme goes to, and driver whose default directory a command reads when it names no session source and `native.default` is not set. `gage init` writes it when the config file does not set it, and `gage init --default` replaces it. |
 | `drivers.<driver>.models.<size>` | driver default | Model that a driver uses for a model size. `<size>` is `small`, `medium`, or `large`. Scanner agents and `gage resolve` and `gage publish` sessions that name a size run on this model. |
 | `site.name`                      | not set        | Name of the site: this Gage setup, as the place an object is created. See [Site](#site).                                                                                               |
+| `store.path`                     | not set        | Store that commands use, as a path under the `.gage` directory of the config file. See [Store path](#store-path).                                                                       |
 | `native.default`                 | not set        | Session source that a command reads when it names none. See [Default session source](#default-session-source).                                                                          |
 | `native.<name>`                  | not set        | Session source that `<name>` stands for wherever a session source is given. See [Native source names](#native-source-names).                                                           |
 
@@ -145,9 +145,11 @@ The `site` column of the `session`, `note`, `issue`, `scan`, `dataset`,
 `attachment`, and `share` tables of [`gage query`](/commands/query) holds the
 name, and it is null for an object that has no site.
 
-The site is the one the config file names, whichever store a command writes: a
-[project store](#project-config) and a store that `GAGE_STORE` names record the
-same site as the store under the Gage home.
+The site is the one the config in effect names, whichever store a command
+writes: a store that `store.path` names and a store that `GAGE_STORE` names
+record the same site as the store under the Gage home. A
+[project config](#project-config) that sets `site.name` names the site of the
+objects created in that project.
 
 ### Native source names
 
@@ -174,8 +176,9 @@ A name is looked up before a scheme. A name that is also a scheme, such as
 `claude`, replaces the scheme written alone. The scheme with its colon,
 `claude:`, still names the default directory of the scheme.
 
-A source in the config file has an absolute path or a path under `~`. A
-relative path there is an error.
+A source in the user config has an absolute path or a path under `~`. A
+relative path there is an error. A relative path in a
+[project config](#project-config) is under the project directory.
 
 A command fails when the table holds a name or a source that breaks these rules.
 `gage config` runs with such a table, so `gage config edit` can correct it.
@@ -201,37 +204,55 @@ driver, which the `drivers.default` setting names.
 
 ### Project config
 
-A project sets session sources and a store in `.gage/config.toml` under the
-project directory. A command reads the file when it runs in the project
-directory or in a directory below it.
+A project sets settings of its own in `.gage/config.toml` under the project
+directory. The file takes the same settings as the user config. A command reads
+the file when it runs in the project directory or in a directory below it.
 
 ```toml
+[backup]
+native = ["claude"]
+
 [native]
 default = "claude:sessions"
 ```
 
 With this file in `~/code/app/.gage/config.toml`, `gage session list` run under
-`~/code/app` lists the Claude Code sessions under `~/code/app/sessions/projects`.
+`~/code/app` lists the Claude Code sessions under `~/code/app/sessions/projects`,
+and `gage backup` run there reads the `claude` source alone.
 
-A project config holds the `native` table and the `store` table and nothing
-else. A command fails when the file sets any other table.
+The config in effect in a directory starts with the user config. Each project
+config between the home directory and the current directory is then applied
+over it, the one nearest the current directory last. The home directory is not
+a project. A command run outside the home directory reads each project config
+up to the root of the filesystem. How a project config applies depends on the
+kind of setting:
 
-A name the project config sets replaces the same name in `~/.gage/config.toml`.
-The other names of that file stay in effect. When more than one directory
-between the current directory and the home directory has a project config, the
-file nearest the current directory takes precedence. The home directory is not
-a project.
+| Kind                                                                                                                             | Rule                                                                              |
+| -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| A single value, such as `drivers.default` or `site.name`                                                                           | The nearer file replaces the value.                                               |
+| A list: `backup.native`, `scanners.enable`, `scanners.disable`                                                                     | The nearer file replaces the whole list. The lists are not combined.              |
+| Named entries: `native.<name>`, `drivers.<driver>.models.<size>`, and each param of `scanners.<name>.params` and `filters.<name>.params` | The entries of the nearer file join the others. An entry of the same name is replaced. |
+
+A setting that no project config sets keeps the value of the user config, or
+its default.
+
+Each file is checked alone. A command fails when a file does not fit the
+settings, and the error names the file.
 
 A relative path in a project config is under the project directory, which is
 the directory that holds `.gage`. An absolute path and a path under `~` are
 read as written.
 
-`gage config edit` edits `~/.gage/config.toml`. A project config is edited as a
+`gage config edit` edits the user config. A project config is edited as a
 file.
 
-#### Project store
+A project config can arrive with a cloned repository, and it then applies to
+every `gage` command run in that repository.
 
-A project names a store of its own with `path` in the `store` table.
+#### Store path
+
+A config file names the store that commands use with `path` in the `store`
+table.
 
 ```toml
 [store]
@@ -243,17 +264,18 @@ With this file in `~/code/app/.gage/config.toml`, every command run under
 `~/.gage/store.git`. The cache, the user config, and everything else under
 `~/.gage` stay in use.
 
-The path is relative to the project directory and names a place under the
-project's `.gage` directory. A command fails when the path is absolute, is under
-`~`, holds `..`, or names a place outside `.gage`. A project config can arrive
-with a cloned repository, and this rule keeps it from naming a store elsewhere
-on the machine.
+The path names a place under the `.gage` directory that holds the config file.
+In a project config that is the project's `.gage` directory. In the user config
+it is the Gage home, so `.gage/store.git` there names the default store. A
+command fails when the path is absolute, is under `~`, holds `..`, or names a
+place outside `.gage`. A project config can arrive with a cloned repository,
+and this rule keeps it from naming a store elsewhere on the machine.
 
 A project store is created with [`gage store init`](/commands/store) run in the
 project directory. A store is not a file to commit, so the project's
 `.gitignore` should list it.
 
 The store in use is, in order: the path in `GAGE_STORE` when that variable is
-set, the store of the nearest project config that names one, and
+set, the store of the nearest config file that sets `store.path`, and
 `~/.gage/store.git`. [`gage status`](/commands/status) prints the store in use
-and marks one that `GAGE_STORE` or a project config selected.
+and marks one that `GAGE_STORE` or `store.path` selected.
