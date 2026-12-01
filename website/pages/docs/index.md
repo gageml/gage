@@ -26,6 +26,8 @@ description: Index of the Gage documentation
   - [Scan a session](/how-to/scan)
 - Workflow
   - [Take up work from another session](/how-to/take-up-work)
+- Storage
+  - [Back up and restore a store](/how-to/backup-and-restore)
 
 **Commands**
 

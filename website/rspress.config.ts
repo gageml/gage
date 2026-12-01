@@ -139,6 +139,15 @@ const SIDEBAR: SidebarItem[] = [
           },
         ],
       },
+      {
+        text: "Storage",
+        items: [
+          {
+            text: "Back up and restore a store",
+            link: "/how-to/backup-and-restore",
+          },
+        ],
+      },
     ],
   },
   {
