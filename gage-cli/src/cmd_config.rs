@@ -91,6 +91,12 @@ fn load_effective(verb: &str) -> Result<Table, CliError> {
     }
     let models = driver_models(&config.drivers);
     for driver in driver_registry().drivers() {
+        let enabled = config
+            .drivers
+            .entries
+            .get(driver.name())
+            .is_none_or(|entry| entry.enabled);
+        driver_table(&mut table, driver.name()).insert("enabled".to_string(), enabled.into());
         let none = ModelSizes::default();
         let set = models.get(driver.name()).unwrap_or(&none);
         set_driver_model_sizes(
@@ -113,6 +119,11 @@ fn set_driver_model_sizes(table: &mut Table, name: &str, sizes: &ModelSizes) {
     if models.is_empty() {
         return;
     }
+    driver_table(table, name).insert("models".to_string(), Value::Table(models));
+}
+
+/// The `drivers.<name>` table of `table`, made when it is not there
+fn driver_table<'a>(table: &'a mut Table, name: &str) -> &'a mut Table {
     let mut at = table;
     for key in ["drivers", name] {
         let Value::Table(inner) = at.entry(key).or_insert_with(|| Value::Table(Table::new()))
@@ -121,7 +132,7 @@ fn set_driver_model_sizes(table: &mut Table, name: &str, sizes: &ModelSizes) {
         };
         at = inner;
     }
-    at.insert("models".to_string(), Value::Table(models));
+    at
 }
 
 /// Flattens a table to `(dotted.name, value)` pairs in key order.

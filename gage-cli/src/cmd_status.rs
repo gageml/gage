@@ -47,7 +47,7 @@ async fn report(args: StatusArgs) -> Result<String, CliError> {
     w(&mut out, format!("{}", style("Drivers").bold()));
     let registry = driver_registry();
     let default = registry.default().map(|d| d.name());
-    for driver in registry.drivers() {
+    for driver in registry.enabled_drivers() {
         let is_default = default == Some(driver.name());
         write_driver(&mut out, &mut problems, driver.as_ref(), is_default);
     }

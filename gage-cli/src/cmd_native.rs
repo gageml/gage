@@ -160,7 +160,13 @@ pub fn add(args: NativeAddArgs) -> Result<(), CliError> {
 pub fn list() -> Result<(), CliError> {
     let layers = Layers::load().context("gage native list")?;
     let header = ["Name", "Source", "Set in"].map(String::from);
-    let rows = layers.rows(&driver_registry());
+    // `gage native` runs without configured drivers, so the drivers
+    // the config disables are named here
+    let registry = layers
+        .disabled
+        .iter()
+        .fold(driver_registry(), |registry, name| registry.disable(name));
+    let rows = layers.rows(&registry);
     let table = Table::from_iter(std::iter::once(header).chain(rows))
         .with(Style::rounded())
         .modify(Rows::first(), style::tty(Color::FG_BRIGHT_YELLOW))
@@ -331,6 +337,8 @@ struct Layers {
     backup_path: PathBuf,
     /// The `drivers.default` setting in effect
     default_driver: String,
+    /// The drivers that `drivers.<name>.enabled` disables
+    disabled: BTreeSet<String>,
     /// The project config `gage native add --project` writes
     project_path: PathBuf,
 }
@@ -366,6 +374,7 @@ impl Layers {
             files,
             backup: config.backup.native,
             backup_path,
+            disabled: config.drivers.disabled(),
             default_driver: config.drivers.default,
             project_path: project_config_target(&cwd),
         })
@@ -446,11 +455,12 @@ impl Layers {
     }
 
     /// The rows of `gage native list`, each a name, its source, and
-    /// where it is set: the default source, then each scheme of
-    /// `registry`, then every other name in order.
+    /// where it is set: the default source, then each scheme of a
+    /// driver of `registry` that is not disabled, then every other
+    /// name in order.
     fn rows(&self, registry: &DriverRegistry) -> Vec<[String; 3]> {
         let mut schemes: Vec<&str> = Vec::new();
-        for scheme in registry.drivers().iter().flat_map(|d| d.schemes()) {
+        for scheme in registry.enabled_drivers().flat_map(|d| d.schemes()) {
             if !schemes.contains(scheme) {
                 schemes.push(scheme);
             }
@@ -587,6 +597,7 @@ mod tests {
             backup: backup.iter().map(|name| name.to_string()).collect(),
             backup_path: PathBuf::from("/u/config.toml"),
             default_driver: "claude".to_string(),
+            disabled: BTreeSet::new(),
             project_path: PathBuf::from("/p/.gage/config.toml"),
         }
     }
@@ -715,6 +726,20 @@ mod tests {
         assert_eq!(
             set.rows(&registry)[0],
             row(["default", "pi:", "drivers.default"])
+        );
+
+        // A disabled driver's scheme is not listed as built in. A name
+        // that is the scheme stays, as every name does.
+        let rows = set.rows(&registry.disable("claude").disable("codex"));
+        assert_eq!(
+            rows,
+            [
+                row(["default", "pi:", "drivers.default"]),
+                row(["pi", "pi:", "built in"]),
+                row(["a", "claude", "/u/config.toml"]),
+                row(["codex", "codex:/c", "/u/config.toml"]),
+                row(["work", "pi:/p/w", "/p/.gage/config.toml"]),
+            ]
         );
     }
 

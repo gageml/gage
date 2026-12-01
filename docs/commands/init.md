@@ -28,6 +28,10 @@ Without `--driver`, Gage is set up in every installed agent it has a driver for.
 With `--driver`, only the drivers named are set up. No installed agent is an
 error.
 
+A driver that the config disables is not set up, and naming one with `--driver`
+or `--default` is an error. See
+[Disabled drivers](/commands/config#disabled-drivers).
+
 For Codex the plugin's MCP server is registered with its tools approved. Codex
 otherwise refuses a tool that changes anything when it runs without a person to
 ask.
@@ -81,7 +85,8 @@ installed. See [`gage scanner`](/commands/scanner).
 ## Remove
 
 `gage init --remove` removes the plugin from every installed agent, or from the
-agents `--driver` names. The store and the config stay.
+agents `--driver` names. The store and the config stay. The plugin is removed
+from the agent of a disabled driver as from any other.
 
 To remove the rest of a Gage installation, see
 [_Uninstall Gage_](/uninstall).

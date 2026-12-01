@@ -848,8 +848,8 @@ impl NativeRow {
 
 /// Reopen the session's native source through the driver recorded on
 /// the session and ask it for the project directory. A session whose
-/// driver this build does not have is `None`: nothing here can reopen
-/// it. A source the driver cannot open or a project path it cannot
+/// driver this build does not have, or whose driver is disabled, is
+/// `None`: nothing here can reopen it. A source the driver cannot open or a project path it cannot
 /// read is `Error::Driver`.
 fn resolve_native(
     opener: &NativeOpener,
@@ -862,6 +862,10 @@ fn resolve_native(
         tracing::debug!(session = %id, driver = %row.driver, "native: no such driver in this build");
         return Ok(None);
     };
+    if !opener.drivers.is_enabled(name) {
+        tracing::debug!(session = %id, driver = %row.driver, "native: the driver is disabled");
+        return Ok(None);
+    }
     let source = opener
         .open(&*driver, &row.source)
         .map_err(|e| Error::Driver(format!("opening {}: {e}", row.source)))?;

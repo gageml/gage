@@ -40,6 +40,11 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 
 ### Enhancements
 
+- The `drivers.<driver>.enabled` setting disables a driver when it is `false`.
+  A disabled driver reads no session source and runs no agent, `gage init` does
+  not set Gage up in its agent, and `gage status` and `gage native list` leave
+  it out. Sessions of the driver that are already in the store are read as
+  before
 - A project config, `.gage/config.toml` under a project directory, takes every
   setting that the user config takes. It used to take the `native` and `store`
   tables alone, and a command failed on any other. Each project config between

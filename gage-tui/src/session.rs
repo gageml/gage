@@ -97,13 +97,13 @@ impl Backend {
     /// `native_id`, read with the runtime's own in-flight agent
     /// sessions. An agent runs on the driver its model names, so each
     /// driver's default source is asked for the session, in
-    /// registration order. A session no driver holds opens the default
+    /// registration order. A disabled driver is not asked. A session no driver holds opens the default
     /// driver's source, whose read then reports it missing; a driver
     /// that fails to answer is the error when no other holds it.
     pub async fn live_agent(native_id: &str) -> Result<Backend, Box<dyn Error>> {
         let registry = DriverRegistry::builtin();
         let mut failed = None;
-        for driver in registry.drivers() {
+        for driver in registry.enabled_drivers() {
             let Some(scheme) = driver.schemes().first() else {
                 continue;
             };

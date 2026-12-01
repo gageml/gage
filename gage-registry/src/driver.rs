@@ -11,9 +11,14 @@
 //! names none gets [`DEFAULT_DRIVER`]. The models the user's config
 //! sets for a driver's sizes are named the same way, with
 //! [`set_driver_models`], and so are the names it gives native
-//! sources, with [`set_native_names`].
+//! sources, with [`set_native_names`]. The drivers the user's config
+//! disables are named with [`set_disabled_drivers`].
+//!
+//! A disabled driver stays registered, so that a stored session it
+//! wrote is still read through it. It serves no native source, runs
+//! no agent, and names no current session.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
 use gage_claude::driver::ClaudeDriver;
@@ -39,11 +44,38 @@ pub fn set_default_driver(name: &str) -> Result<(), DriverError> {
             names.join(", ")
         )));
     }
+    if DISABLED.get().is_some_and(|disabled| disabled.contains(name)) {
+        return Err(DriverError::Other(format!(
+            "the {name} driver is disabled by drivers.{name}.enabled, \
+             so it cannot be the default driver"
+        )));
+    }
     let set = DEFAULT_NAME.get_or_init(|| name.to_string());
     if set != name {
         return Err(DriverError::Other(format!(
             "default driver is already {set:?}"
         )));
+    }
+    Ok(())
+}
+
+/// The names of the drivers the process disabled, once set
+static DISABLED: OnceLock<BTreeSet<String>> = OnceLock::new();
+
+/// Disable the drivers named in `names` in every registry
+/// [`DriverRegistry::builtin`] builds in this process, as
+/// [`DriverRegistry::disable`] does. A name no bundled driver has is
+/// kept and unused, so one config serves builds with different
+/// drivers. A process disables drivers before it names its default
+/// with [`set_default_driver`], which refuses a disabled one. The
+/// names are fixed once set; setting different ones afterwards is an
+/// error.
+pub fn set_disabled_drivers(names: BTreeSet<String>) -> Result<(), DriverError> {
+    let set = DISABLED.get_or_init(|| names.clone());
+    if *set != names {
+        return Err(DriverError::Other(
+            "disabled drivers are already set".to_string(),
+        ));
     }
     Ok(())
 }
@@ -114,6 +146,8 @@ pub struct DriverRegistry {
     drivers: Vec<Arc<dyn Driver>>,
     /// Each native source name maps to the source it stands for
     names: HashMap<String, String>,
+    /// The names of the disabled drivers
+    disabled: BTreeSet<String>,
 }
 
 impl DriverRegistry {
@@ -123,13 +157,16 @@ impl DriverRegistry {
             by_scheme: HashMap::new(),
             drivers: Vec::new(),
             names: HashMap::new(),
+            disabled: BTreeSet::new(),
         }
     }
 
     /// The drivers bundled with this build. The default is the one
     /// the process named with [`set_default_driver`], else
     /// [`DEFAULT_DRIVER`]. The native source names are the ones the
-    /// process set with [`set_native_names`], else none.
+    /// process set with [`set_native_names`], else none. The disabled
+    /// drivers are the ones the process named with
+    /// [`set_disabled_drivers`], else none.
     pub fn builtin() -> Self {
         let default = DEFAULT_NAME.get().map_or(DEFAULT_DRIVER, String::as_str);
         let mut registry = bundled().into_iter().fold(Self::new(), |registry, driver| {
@@ -141,7 +178,40 @@ impl DriverRegistry {
         });
         // The names were checked against the bundled schemes when set.
         registry.names = NATIVE_NAMES.get().cloned().unwrap_or_default();
+        registry.disabled = DISABLED.get().cloned().unwrap_or_default();
         registry
+    }
+
+    /// Disable the driver `name`. It stays registered, so
+    /// [`Self::for_name`] and [`Self::drivers`] still give it and a
+    /// stored session it wrote is still read. It serves no native
+    /// source, runs no agent, and names no current session.
+    pub fn disable(mut self, name: &str) -> Self {
+        self.disabled.insert(name.to_string());
+        self
+    }
+
+    /// Whether the driver `name` is not disabled
+    pub fn is_enabled(&self, name: &str) -> bool {
+        !self.disabled.contains(name)
+    }
+
+    /// Every registered driver that is not disabled, in registration
+    /// order.
+    pub fn enabled_drivers(&self) -> impl Iterator<Item = &Arc<dyn Driver>> {
+        self.drivers.iter().filter(|d| self.is_enabled(d.name()))
+    }
+
+    /// `driver`, or the error that says it is disabled
+    fn enabled(&self, driver: Arc<dyn Driver>) -> Result<Arc<dyn Driver>, DriverError> {
+        if self.is_enabled(driver.name()) {
+            return Ok(driver);
+        }
+        let name = driver.name();
+        Err(DriverError::Other(format!(
+            "the {name} driver is disabled; set drivers.{name}.enabled to true in the config \
+             to enable it"
+        )))
     }
 
     /// Register `driver` and mark it as the default: the driver the
@@ -231,7 +301,8 @@ impl DriverRegistry {
     /// location when no source has that name. A source that names no
     /// driver is an
     /// error and so is one whose scheme no driver serves: a path alone
-    /// does not say which driver reads it.
+    /// does not say which driver reads it. A source of a disabled
+    /// driver is an error that names the setting that enables it.
     pub fn resolve_source(&self, source: &str) -> Result<(Arc<dyn Driver>, String), DriverError> {
         if source.is_empty() {
             if let Some(default) = self.names.get(DEFAULT_NATIVE) {
@@ -240,7 +311,7 @@ impl DriverRegistry {
             let driver = self
                 .default()
                 .ok_or_else(|| DriverError::Other("no default session driver registered".into()))?;
-            return Ok((driver, String::new()));
+            return Ok((self.enabled(driver)?, String::new()));
         }
         match self.names.get(source) {
             Some(named) => self.resolve_scheme(named),
@@ -252,11 +323,11 @@ impl DriverRegistry {
     /// read by its scheme alone, never as a name.
     fn resolve_scheme(&self, source: &str) -> Result<(Arc<dyn Driver>, String), DriverError> {
         if let Some(driver) = self.for_scheme(source) {
-            return Ok((driver, format!("{source}:")));
+            return Ok((self.enabled(driver)?, format!("{source}:")));
         }
         match split_scheme(source) {
             Some((scheme, _)) => match self.for_scheme(scheme) {
-                Some(driver) => Ok((driver, source.to_string())),
+                Some(driver) => Ok((self.enabled(driver)?, source.to_string())),
                 None => Err(DriverError::Other(format!(
                     "no driver serves scheme {scheme:?}; schemes: {}",
                     self.schemes().join(", ")
@@ -270,10 +341,11 @@ impl DriverRegistry {
         }
     }
 
-    /// Every registered scheme, in registration order
+    /// Every scheme of a driver that is not disabled, in registration
+    /// order
     fn schemes(&self) -> Vec<&'static str> {
         let mut schemes = Vec::new();
-        for scheme in self.drivers.iter().flat_map(|d| d.schemes()) {
+        for scheme in self.enabled_drivers().flat_map(|d| d.schemes()) {
             if !schemes.contains(scheme) {
                 schemes.push(*scheme);
             }
@@ -286,7 +358,8 @@ impl DriverRegistry {
     /// a registered scheme, which names the driver and leaves it the
     /// rest, or a model with no such scheme, which goes to the default
     /// driver whole. A scheme alone, `<scheme>:`, is that driver's own
-    /// choice of model, as no model is the default driver's.
+    /// choice of model, as no model is the default driver's. A model
+    /// that goes to a disabled driver is an error.
     pub fn agent_driver(
         &self,
         model: Option<&str>,
@@ -295,21 +368,22 @@ impl DriverRegistry {
             && let Some(driver) = self.for_scheme(scheme)
         {
             let model = (!rest.is_empty()).then(|| rest.to_string());
-            return Ok((driver, model));
+            return Ok((self.enabled(driver)?, model));
         }
         let driver = self
             .default()
             .ok_or_else(|| DriverError::Other("no default session driver registered".into()))?;
-        Ok((driver, model.map(str::to_string)))
+        Ok((self.enabled(driver)?, model.map(str::to_string)))
     }
 
     /// The session `host` describes, as the first driver in
     /// registration order that sees one of its sessions there names
     /// it. `None` when no driver sees one. A driver that fails is
-    /// passed over; its error is returned when no driver answers.
+    /// passed over; its error is returned when no driver answers. A
+    /// disabled driver is not asked.
     pub fn current_session(&self, host: &HostContext<'_>) -> Result<Option<String>, DriverError> {
         let mut failed = None;
-        for driver in &self.drivers {
+        for driver in self.enabled_drivers() {
             match driver.current_session(host) {
                 Ok(Some(url)) => return Ok(Some(url)),
                 Ok(None) => {}
@@ -548,6 +622,75 @@ mod tests {
         let (driver, model) = registry.agent_driver(None).unwrap();
         assert_eq!(driver.name(), "one");
         assert_eq!(model, None);
+    }
+
+    #[test]
+    fn a_disabled_driver_serves_no_source_and_runs_no_agent() {
+        let registry = DriverRegistry::new()
+            .add_default(Arc::new(Fake("one", &["a"])))
+            .add(Arc::new(Fake("two", &["b"])))
+            .disable("two");
+        let disabled = "the two driver is disabled; set drivers.two.enabled to true in the \
+                        config to enable it";
+        for source in ["b", "b:", "b:/x"] {
+            let err = registry.resolve_source(source).err().unwrap().to_string();
+            assert_eq!(err, disabled, "{source}");
+        }
+        let err = registry.agent_driver(Some("b:medium")).err().unwrap();
+        assert_eq!(err.to_string(), disabled);
+        // The other driver is as it was
+        assert_eq!(registry.resolve_source("a:/x").unwrap().0.name(), "one");
+        assert_eq!(registry.agent_driver(None).unwrap().0.name(), "one");
+        // An error that lists schemes leaves the disabled driver's out
+        let err = registry.resolve_source("c:/x").err().unwrap().to_string();
+        assert_eq!(err, "no driver serves scheme \"c\"; schemes: a");
+    }
+
+    #[test]
+    fn a_name_for_a_source_of_a_disabled_driver_is_refused_when_read() {
+        let registry = DriverRegistry::new()
+            .add_default(Arc::new(Fake("one", &["a"])))
+            .add(Arc::new(Fake("two", &["b"])))
+            .name_sources(HashMap::from([("work".to_string(), "b:/x".to_string())]))
+            .unwrap()
+            .disable("two");
+        let err = registry.resolve_source("work").err().unwrap().to_string();
+        assert!(err.starts_with("the two driver is disabled"), "{err}");
+    }
+
+    #[test]
+    fn a_disabled_default_driver_serves_no_empty_source_and_no_bare_model() {
+        let registry = DriverRegistry::new()
+            .add_default(Arc::new(Fake("one", &["a"])))
+            .add(Arc::new(Fake("two", &["b"])))
+            .disable("one");
+        assert!(registry.resolve_source("").is_err());
+        assert!(registry.agent_driver(Some("medium")).is_err());
+        assert!(registry.agent_driver(Some("b:medium")).is_ok());
+    }
+
+    #[test]
+    fn a_disabled_driver_stays_registered_for_the_sessions_it_wrote() {
+        let registry = DriverRegistry::new()
+            .add_default(Arc::new(Fake("one", &["a"])))
+            .add(Arc::new(Fake("two", &["b"])))
+            .disable("two");
+        assert_eq!(registry.for_name("two").unwrap().name(), "two");
+        assert_eq!(registry.for_scheme("b").unwrap().name(), "two");
+        assert_eq!(registry.drivers().len(), 2);
+        assert!(!registry.is_enabled("two"));
+        let enabled: Vec<&str> = registry.enabled_drivers().map(|d| d.name()).collect();
+        assert_eq!(enabled, ["one"]);
+    }
+
+    #[test]
+    fn current_session_does_not_ask_a_disabled_driver() {
+        let registry = DriverRegistry::new()
+            .add_default(Arc::new(Fake("one", &["a"])))
+            .add(Arc::new(Fake("two", &["b"])))
+            .disable("two");
+        let url = current(&registry, serde_json::json!({"two/session": "t1"}));
+        assert_eq!(url.unwrap(), None);
     }
 
     #[test]

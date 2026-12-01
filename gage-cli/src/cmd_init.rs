@@ -65,8 +65,16 @@ fn install_dialog(args: &InitArgs) -> Result<DialogResult, DialogError> {
     let config_path = user_config_path();
     let configured = Config::named_default_driver(&config_path)
         .map_err(|e| DialogError::Other(anyhow::anyhow!("reading config: {e}")))?;
+    for name in args.drivers.iter().chain(&args.default) {
+        if !registry.is_enabled(name) {
+            return Err(DialogError::Failed(format!(
+                "The {name} driver is disabled. Set drivers.{name}.enabled to true in config \
+                 to set it up."
+            )));
+        }
+    }
     let plan = plan(
-        &candidates(&registry),
+        &candidates(registry.enabled_drivers()),
         &args.drivers,
         configured.as_deref(),
         args.default.as_deref(),
@@ -287,12 +295,13 @@ fn installed(candidates: &[Candidate], name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Every driver of the build whose harness Gage can be set up in,
-/// with whether that harness is installed
-fn candidates(registry: &DriverRegistry) -> Vec<Candidate> {
-    registry
-        .drivers()
-        .iter()
+/// Each of `drivers` whose harness Gage can be set up in, with
+/// whether that harness is installed. An init weighs the drivers that
+/// are not disabled, and a removal weighs every driver, so that
+/// disabling a driver leaves no setup that cannot be removed.
+fn candidates<'a>(drivers: impl IntoIterator<Item = &'a Arc<dyn Driver>>) -> Vec<Candidate> {
+    drivers
+        .into_iter()
         .filter(|driver| has_harness(driver.as_ref()))
         .map(|driver| Candidate {
             name: driver.name().to_string(),
@@ -378,7 +387,7 @@ fn init_store() -> Result<Option<&'static str>, DialogError> {
 /// names. The store and the config stay.
 fn remove_dialog(args: &InitArgs) -> Result<DialogResult, DialogError> {
     let registry = driver_registry();
-    let candidates = candidates(&registry);
+    let candidates = candidates(registry.drivers());
     for name in &args.drivers {
         installed(&candidates, name).map_err(DialogError::Failed)?;
     }
@@ -534,15 +543,32 @@ mod tests {
     #[test]
     fn every_bundled_driver_is_a_candidate() {
         let registry = DriverRegistry::builtin();
-        let names: Vec<String> = candidates(&registry).into_iter().map(|c| c.name).collect();
-        assert_eq!(names, ["claude", "codex", "pi"]);
+        let names = |candidates: Vec<Candidate>| -> Vec<String> {
+            candidates.into_iter().map(|c| c.name).collect()
+        };
+        assert_eq!(
+            names(candidates(registry.drivers())),
+            ["claude", "codex", "pi"]
+        );
+
+        // An init leaves a disabled driver out, and a removal, which
+        // weighs every driver, does not
+        let registry = registry.disable("codex");
+        assert_eq!(
+            names(candidates(registry.enabled_drivers())),
+            ["claude", "pi"]
+        );
+        assert_eq!(
+            names(candidates(registry.drivers())),
+            ["claude", "codex", "pi"]
+        );
     }
 
     #[test]
     fn a_driver_with_no_harness_to_set_up_is_not_a_candidate() {
         let registry = DriverRegistry::new().add(Arc::new(ReadOnly));
         assert!(registry.for_name("readonly").is_some());
-        assert!(candidates(&registry).is_empty());
+        assert!(candidates(registry.drivers()).is_empty());
     }
 
     fn both() -> Vec<Candidate> {

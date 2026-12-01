@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsStr;
 use std::fmt;
@@ -569,14 +569,38 @@ pub struct DriversConfig {
 }
 
 /// Settings for one driver.
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DriverEntry {
+    /// Whether the driver is in use, set as
+    /// `drivers.<name>.enabled`. A driver that is not reads no native
+    /// source and runs no agent, and `gage init` does not set Gage up
+    /// in its harness. The sessions it stored are still read.
+    #[serde(default = "enabled", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+
     /// The model each size name resolves to on this driver, set under
     /// `[drivers.<name>.models]`. A size set here replaces the
     /// driver's default model for it.
     #[serde(default, skip_serializing_if = "ModelsConfig::is_empty")]
     pub models: ModelsConfig,
+}
+
+impl Default for DriverEntry {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            models: ModelsConfig::default(),
+        }
+    }
+}
+
+fn enabled() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// A model for each size name a driver resolves.
@@ -599,6 +623,17 @@ impl ModelsConfig {
 
 fn default_driver() -> String {
     DEFAULT_DRIVER.to_string()
+}
+
+impl DriversConfig {
+    /// The names of the drivers set as not enabled
+    pub fn disabled(&self) -> BTreeSet<String> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| !entry.enabled)
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
 }
 
 impl Default for DriversConfig {
@@ -1485,6 +1520,25 @@ medium = "claude-sonnet-5-5"
         let loaded: Config = toml::from_str(&text).unwrap();
         assert_eq!(loaded.drivers.default, "claude");
         assert_eq!(&loaded.drivers.entries["claude"].models, models);
+    }
+
+    #[test]
+    fn a_driver_is_enabled_unless_its_table_says_otherwise() {
+        use std::collections::BTreeSet;
+
+        let config: Config = toml::from_str(
+            "[drivers.codex]\nenabled = false\n\n[drivers.claude.models]\nsmall = \"haiku\"\n",
+        )
+        .unwrap();
+        assert!(config.drivers.entries["claude"].enabled);
+        assert!(!config.drivers.entries["codex"].enabled);
+        assert_eq!(config.drivers.disabled(), BTreeSet::from(["codex".to_string()]));
+        assert!(Config::default().drivers.disabled().is_empty());
+
+        // A save writes the setting only for a driver that is disabled
+        let saved = toml::to_string_pretty(&config).unwrap();
+        assert!(saved.contains("[drivers.codex]\nenabled = false\n"), "{saved}");
+        assert_eq!(saved.matches("enabled").count(), 1, "{saved}");
     }
 
     #[test]

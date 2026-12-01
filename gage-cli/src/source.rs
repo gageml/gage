@@ -13,7 +13,7 @@ use gage_core::config::{
 };
 use gage_core::path::shorten_home;
 use gage_registry::driver::{
-    DriverRegistry, set_default_driver, set_driver_models, set_native_names,
+    DriverRegistry, set_default_driver, set_disabled_drivers, set_driver_models, set_native_names,
 };
 use gage_session::{Driver, ModelSizes, SkillSession, Source, SourceOptions, split_scheme};
 use gage_store::{Store, StoreError};
@@ -40,16 +40,19 @@ pub fn driver_registry() -> DriverRegistry {
 }
 
 /// Configure the process's drivers from the `drivers` and `native`
-/// settings in effect in the current directory: the default driver,
-/// the models each driver resolves its sizes to, and the names of
-/// native sources, of which `default` is the source a command reads
-/// when it is given none. A config that cannot be read, that names a
-/// default driver this build does not have, or that gives a name to
-/// something that is not a source, is the error.
+/// settings in effect in the current directory: the drivers that are
+/// disabled, the default driver, the models each driver resolves its
+/// sizes to, and the names of native sources, of which `default` is
+/// the source a command reads when it is given none. A config that
+/// cannot be read, that names a default driver this build does not
+/// have or one that is disabled, or that gives a name to something
+/// that is not a source, is the error.
 pub fn configure_drivers() -> Result<(), CliError> {
     let layers = layers_here()?;
     let config = Config::from_layers(&layers).context("config")?;
     set_driver_models(driver_models(&config.drivers))
+        .with_context(|| format!("{}: drivers", set_in(&layers, "drivers")))?;
+    set_disabled_drivers(config.drivers.disabled())
         .with_context(|| format!("{}: drivers", set_in(&layers, "drivers")))?;
     set_default_driver(&config.drivers.default)
         .with_context(|| format!("{}: drivers.default", set_in(&layers, "drivers.default")))?;

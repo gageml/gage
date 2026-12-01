@@ -29,13 +29,16 @@ a config file names is printed as `store.path` with its full path.
 
 ```toml
 backup.native = []
+drivers.claude.enabled = true
 drivers.claude.models.large = "opus"
 drivers.claude.models.medium = "sonnet"
 drivers.claude.models.small = "haiku"
+drivers.codex.enabled = true
 drivers.codex.models.large = "gpt-6.1-sol"
 drivers.codex.models.medium = "gpt-6.1-terra"
 drivers.codex.models.small = "gpt-6-luna"
 drivers.default = "claude"
+drivers.pi.enabled = true
 drivers.pi.models.large = "anthropic/claude-opus-4-8"
 drivers.pi.models.medium = "anthropic/claude-sonnet-4-6"
 drivers.pi.models.small = "anthropic/claude-haiku-4-5"
@@ -79,6 +82,7 @@ is created with default values before the editor opens.
 | `storage.max_session_size`       | `"256MB"`      | Largest total content a single session may write to the store. Accepts a byte count or a `KB`, `MB`, or `GB` suffix. `--max-size` overrides it for one command.                         |
 | `backup.native`                  | `[]`           | Session sources whose sessions `gage backup` adds to the store before each backup. Each entry is `SCHEME:PATH`, a scheme alone, or a name set under `native`. `gage backup --native` replaces the list for one run. |
 | `drivers.default`                | `"claude"`     | Driver that a scanner agent model with no scheme goes to, and driver whose default directory a command reads when it names no session source and `native.default` is not set. `gage init` writes it when the config file does not set it, and `gage init --default` replaces it. |
+| `drivers.<driver>.enabled`       | `true`         | Whether Gage uses a driver. See [Disabled drivers](#disabled-drivers).                                                                                                                  |
 | `drivers.<driver>.models.<size>` | driver default | Model that a driver uses for a model size. `<size>` is `small`, `medium`, or `large`. Scanner agents and `gage resolve` and `gage publish` sessions that name a size run on this model. |
 | `site.name`                      | not set        | Name of the site: this Gage setup, as the place an object is created. See [Site](#site).                                                                                               |
 | `store.path`                     | not set        | Store that commands use, as a path under the `.gage` directory of the config file. See [Store path](#store-path).                                                                       |
@@ -120,6 +124,34 @@ large = "anthropic/claude-opus-5-5"
 
 `gage status` and the check a scan makes before it starts ask Pi whether it is
 signed in to the provider of the `medium` model.
+
+### Disabled drivers
+
+A driver is disabled when `enabled` is `false` in the table under the driver's
+name:
+
+```toml
+[drivers.codex]
+enabled = false
+```
+
+Gage does not use a disabled driver's agent:
+
+- A session source of the driver is an error, wherever a session source is
+  given. This includes a name set under `native` that stands for one.
+- A scanner agent model with the driver's scheme is an error.
+- `gage init` does not set Gage up in the driver's agent, and
+  [`gage status`](/commands/status) and
+  [`gage native list`](/commands/native) leave the driver out.
+- A command run in the driver's agent does not see the agent's session as the
+  current session.
+
+Sessions of the driver that are already in the store are read as before.
+`gage init --remove` still removes the plugin from the driver's agent.
+
+The driver that `drivers.default` names cannot be disabled. When it is, every
+command but `gage config` and `gage native` fails with an error that names both
+settings.
 
 ### Site
 
