@@ -107,3 +107,38 @@ fn a_remote_that_fails_is_named_and_the_rest_are_still_backed_up() {
     );
     assert_eq!(object_refs(home, "nas.git"), stored, "{out}");
 }
+
+#[test]
+fn one_batch_sends_a_limited_count_and_a_later_run_sends_the_rest() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    store_with_backup_remotes(home, &["nas.git"]);
+    for title in ["Second issue", "Third issue"] {
+        let (code, out) = run(home, &["issue", "add", "--title", title, "-y"]);
+        assert_eq!(code, 0, "{out}");
+    }
+    let stored = object_refs(home, "store.git");
+    assert_eq!(stored.len(), 3);
+
+    let (code, out) = run(home, &["backup", "--stored", "--one-batch", "2", "-y"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Backing up 2 of 3 refs to nas.git"), "{out}");
+    assert!(
+        out.contains("Backed up 2 refs to nas.git; 1 not yet sent"),
+        "{out}"
+    );
+    assert_eq!(object_refs(home, "nas.git"), stored[..2], "{out}");
+
+    let (code, out) = run(home, &["backup", "--stored", "--one-batch", "2", "-y"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Backed up 1 ref to nas.git"), "{out}");
+    assert!(!out.contains("not yet sent"), "{out}");
+    assert_eq!(object_refs(home, "nas.git"), stored, "{out}");
+
+    let (code, out) = run(home, &["backup", "--stored", "-y"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Everything up to date on nas.git"), "{out}");
+
+    let (code, out) = run(home, &["backup", "--stored", "--one-batch", "0", "-y"]);
+    assert_ne!(code, 0, "{out}");
+}

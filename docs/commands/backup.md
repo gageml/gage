@@ -29,6 +29,7 @@ names each remote it did not complete.
 | `-S, --stored`          | Back up stored sessions only. No source is read first.            |
 | `--force`               | Replace diverged objects and tags on each remote                   |
 | `--prune`               | Delete objects and tags that are only on a remote                  |
+| `--one-batch <N>`       | Send up to `N` objects and tags and stop (experimental)            |
 | `-y, --yes`             | Skip confirmation prompt                                           |
 
 A source is `SCHEME:PATH` or a configured name, as described in
@@ -57,3 +58,11 @@ not. An object deleted in the store is kept as a deletion record and is backed
 up, not pruned. Without `--prune`, such objects and tags are left alone and
 are not reported. A remote that several stores back up to holds objects that
 each store lacks.
+
+`--one-batch` is experimental. It sends up to `N` of the objects and tags that
+a remote lacks in one transfer, then reports how many are not yet sent and
+exits without an error. New and updated objects and tags go first, then the
+replacements of `--force`, then the deletions of `--prune`. The next run sends
+what the remote still lacks, so repeated runs complete the backup. Use it when
+a remote rejects a backup of the whole store in one transfer. The limit applies
+to each remote of the run.

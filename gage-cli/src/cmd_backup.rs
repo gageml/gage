@@ -33,6 +33,8 @@
 //! and reported as an error because the backup is incomplete;
 //! `--force` replaces the remote's commit.
 
+use std::num::NonZeroUsize;
+
 use anyhow::{Context, bail};
 use clap::Args;
 use cliclack as cli;
@@ -99,6 +101,14 @@ Replaces the configured backup.native list for this run.\n\n{SOURCE_HELP}")
     #[arg(long)]
     prune: bool,
 
+    /// Send up to N objects and tags and stop
+    ///
+    /// Experimental. Sends in one transfer up to N of what a remote
+    /// lacks and reports how many are not yet sent. Run again to send
+    /// more. Use when a remote rejects a backup of everything at once
+    #[arg(long, value_name = "N")]
+    one_batch: Option<NonZeroUsize>,
+
     /// Skip confirmation prompt
     #[arg(short, long)]
     yes: bool,
@@ -124,6 +134,7 @@ pub async fn main(args: BackupArgs) -> Result<(), CliError> {
         max_bytes: config.storage.max_session_size.bytes(),
         force: args.force,
         prune: args.prune,
+        one_batch: args.one_batch,
         yes: args.yes,
     };
 
@@ -198,6 +209,7 @@ struct Run<'a> {
     max_bytes: u64,
     force: bool,
     prune: bool,
+    one_batch: Option<NonZeroUsize>,
     yes: bool,
 }
 
@@ -231,7 +243,7 @@ impl Run<'_> {
         // The dialog adds the sources, previews, and confirms; the push
         // runs after it, so git's own output lands outside the dialog
         let mut prepared = lead.is_none();
-        let mut planned: Option<(RemoteDiff, PushSet)> = None;
+        let mut planned: Option<(RemoteDiff, PushSet, usize)> = None;
         let shown = dialog::run_async(&format!("Backup to {remote}"), || async {
             if let Some(lead) = &lead {
                 if lead.targets.len() > 1 {
@@ -252,8 +264,16 @@ impl Run<'_> {
                 .remotes
                 .diff_remote(repository)
                 .map_err(|e| DialogError::Other(e.into()))?;
-            let set = push_set(&diff, self.force, self.prune);
-            cli::log::remark(summary_lines(&diff, &set).join("\n"))?;
+            // The preview describes the whole plan; the warnings and the
+            // push below describe the batch this run sends
+            let plan = push_set(&diff, self.force, self.prune);
+            cli::log::remark(summary_lines(&diff, &plan).join("\n"))?;
+            let total = plan.len();
+            let set = match self.one_batch {
+                Some(limit) => first_batch(plan, limit.get()),
+                None => plan,
+            };
+            let unsent = total - set.len();
             if !diff.diverged.is_empty() {
                 let label = if self.force {
                     "Replacing diverged refs"
@@ -279,14 +299,17 @@ impl Run<'_> {
                 let prompt = replace_prompt(set.force.len(), set.delete.len(), remote);
                 dialog::confirm_prompt(false, &prompt, false)?;
             }
-            let message = if !set.is_empty() {
+            let message = if unsent > 0 {
+                let total = count(total, "ref");
+                format!("Backing up {} of {total} to {remote}", set.len())
+            } else if !set.is_empty() {
                 format!("Backing up {} to {remote}", count(set.len(), "ref"))
             } else if diff.diverged.is_empty() && diff.behind.is_empty() {
                 format!("Everything up to date on {remote}")
             } else {
                 format!("Nothing to send to {remote}")
             };
-            planned = Some((diff, set));
+            planned = Some((diff, set, unsent));
             Ok(message.into())
         })
         .await;
@@ -297,16 +320,17 @@ impl Run<'_> {
                 Err(error)
             };
         }
-        let Some((diff, set)) = planned else {
+        let Some((diff, set, unsent)) = planned else {
             return Ok(Outcome::Stopped);
         };
-        Ok(match self.send(repository, &diff, &set) {
+        Ok(match self.send(repository, &diff, &set, unsent) {
             Ok(()) => Outcome::Complete,
             Err(error) => Outcome::Failed(Some(error)),
         })
     }
 
-    /// Pushes the planned set and prints what was sent. Diverged refs
+    /// Pushes the planned set and prints what was sent, and how many
+    /// refs of the plan a batch limit left `unsent`. Diverged refs
     /// left on the remote are an error, because the backup there is
     /// incomplete.
     fn send(
@@ -314,6 +338,7 @@ impl Run<'_> {
         repository: &Repository,
         diff: &RemoteDiff,
         set: &PushSet,
+        unsent: usize,
     ) -> anyhow::Result<()> {
         let remote = repository.name();
         if !set.is_empty() {
@@ -328,16 +353,7 @@ impl Run<'_> {
             if !status.success() {
                 bail!("gage backup: backup to {remote} was rejected");
             }
-            let sent = set.send.len() + set.force.len();
-            if set.delete.is_empty() {
-                println!("Backed up {} to {remote}", count(sent, "ref"));
-            } else {
-                println!(
-                    "Backed up {} to {remote}; deleted {}",
-                    count(sent, "ref"),
-                    count(set.delete.len(), "ref")
-                );
-            }
+            println!("{}", sent_message(set, unsent, remote));
         }
         if !self.force && !diff.diverged.is_empty() {
             bail!(
@@ -347,6 +363,20 @@ impl Run<'_> {
         }
         Ok(())
     }
+}
+
+/// What a completed push did: the refs sent, the refs deleted, and
+/// the refs of the plan that a batch limit left for a later run.
+fn sent_message(set: &PushSet, unsent: usize, remote: &str) -> String {
+    let sent = set.send.len() + set.force.len();
+    let mut message = format!("Backed up {} to {remote}", count(sent, "ref"));
+    if !set.delete.is_empty() {
+        message.push_str(&format!("; deleted {}", count(set.delete.len(), "ref")));
+    }
+    if unsent > 0 {
+        message.push_str(&format!("; {unsent} not yet sent"));
+    }
+    message
 }
 
 /// The error of a run over several remotes that left some incomplete.
@@ -376,6 +406,22 @@ fn push_set(diff: &RemoteDiff, force: bool, prune: bool) -> PushSet {
         },
         ..PushSet::default()
     }
+}
+
+/// The first `limit` refs of `plan`, in the order a push names them:
+/// new and updated refs, then replacements, then deletions.
+fn first_batch(mut plan: PushSet, limit: usize) -> PushSet {
+    let mut left = limit;
+    let mut take = |len: usize| {
+        let taken = len.min(left);
+        left -= taken;
+        taken
+    };
+    plan.send.truncate(take(plan.send.len()));
+    plan.force.truncate(take(plan.force.len()));
+    plan.replace.truncate(take(plan.replace.len()));
+    plan.delete.truncate(take(plan.delete.len()));
+    plan
 }
 
 /// The preview: how many objects and tags are sent, how many the
@@ -608,6 +654,38 @@ mod tests {
                 "4 already on the remote",
                 "1 newer on the remote",
             ]
+        );
+    }
+
+    #[test]
+    fn first_batch_cuts_the_plan_in_push_order() {
+        let plan = push_set(&diff(), true, true);
+        assert_eq!(first_batch(plan.clone(), 9), plan);
+        assert_eq!(first_batch(plan.clone(), 5), plan);
+
+        let one = first_batch(plan.clone(), 1);
+        assert_eq!(one.names(), vec![format!("{OBJECT_REFS}new")]);
+
+        let three = first_batch(plan.clone(), 3);
+        assert_eq!(three.send, plan.send);
+        assert_eq!(three.force, plan.force);
+        assert!(three.delete.is_empty());
+
+        let four = first_batch(plan.clone(), 4);
+        assert_eq!(four.delete, vec![format!("{OBJECT_REFS}only")]);
+    }
+
+    #[test]
+    fn sent_message_counts_what_was_sent_deleted_and_left() {
+        let plan = push_set(&diff(), true, true);
+        assert_eq!(
+            sent_message(&plan, 0, "nas"),
+            "Backed up 3 refs to nas; deleted 2 refs"
+        );
+        let batch = first_batch(plan, 1);
+        assert_eq!(
+            sent_message(&batch, 4, "nas"),
+            "Backed up 1 ref to nas; 4 not yet sent"
         );
     }
 
