@@ -579,7 +579,7 @@ fn apply(steps: &[Step<'_>]) -> Result<(), DialogError> {
     Ok(())
 }
 
-/// Whether `gage init` offers to install scanners: none is installed.
+/// Whether `gage init` installs scanners: none is installed.
 pub(crate) fn none_installed() -> bool {
     ScannerSet::installed().is_empty()
 }

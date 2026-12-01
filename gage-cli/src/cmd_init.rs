@@ -38,8 +38,7 @@ pub struct InitArgs {
     /// Leave scanners uninstalled
     ///
     /// Without this option, an init that finds no installed scanner
-    /// asks whether to install scanners that Gage publishes, and
-    /// installs them under --yes.
+    /// installs scanners that Gage publishes.
     #[arg(long, conflicts_with = "remove")]
     pub no_scanners: bool,
 
@@ -89,16 +88,7 @@ fn install_dialog(args: &InitArgs) -> Result<DialogResult, DialogError> {
         }
         DefaultPlan::Ask(names) => Some(prompt_default(&registry, &names)?),
     };
-    let scanners = plan_scanners(
-        cmd_scanner::none_installed(),
-        args.no_scanners,
-        args.yes,
-        || {
-            Ok(cli::confirm("Install scanners?")
-                .initial_value(true)
-                .interact()?)
-        },
-    )?;
+    let scanners = plan_scanners(cmd_scanner::none_installed(), args.no_scanners);
     if scanners {
         dialog::step_value("Scanners", "Every scanner Gage publishes")?;
     }
@@ -156,21 +146,9 @@ fn install_dialog(args: &InitArgs) -> Result<DialogResult, DialogError> {
 }
 
 /// Decide whether an init installs scanners. It does when none is
-/// installed and `--no-scanners` is not given: under `--yes` without
-/// asking, and otherwise when the user agrees to `ask`.
-fn plan_scanners(
-    none_installed: bool,
-    no_scanners: bool,
-    yes: bool,
-    ask: impl FnOnce() -> Result<bool, DialogError>,
-) -> Result<bool, DialogError> {
-    if !none_installed || no_scanners {
-        return Ok(false);
-    }
-    if yes {
-        return Ok(true);
-    }
-    ask()
+/// installed and `--no-scanners` is not given.
+fn plan_scanners(none_installed: bool, no_scanners: bool) -> bool {
+    none_installed && !no_scanners
 }
 
 /// A driver as `gage init` weighs it
@@ -453,24 +431,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scanners_are_installed_when_none_is_and_the_user_agrees() {
-        let ask = |answer: bool| move || Ok(answer);
-        let unasked = || -> Result<bool, DialogError> { panic!("the user was asked") };
-        let plan =
-            |none_installed, no_scanners, yes, ask: &dyn Fn() -> Result<bool, DialogError>| {
-                plan_scanners(none_installed, no_scanners, yes, ask)
-                    .unwrap_or_else(|_| panic!("the scanner plan failed"))
-            };
-
-        assert!(plan(true, false, false, &ask(true)));
-        assert!(!plan(true, false, false, &ask(false)));
-        // --yes installs without asking
-        assert!(plan(true, false, true, &unasked));
-        // Installed scanners and --no-scanners leave the question out
-        assert!(!plan(false, false, false, &unasked));
-        assert!(!plan(false, false, true, &unasked));
-        assert!(!plan(true, true, false, &unasked));
-        assert!(!plan(true, true, true, &unasked));
+    fn scanners_are_installed_when_none_is_unless_left_out() {
+        assert!(plan_scanners(true, false));
+        assert!(!plan_scanners(true, true));
+        assert!(!plan_scanners(false, false));
+        assert!(!plan_scanners(false, true));
     }
 
     fn candidate(name: &str, harness: &str, installed: bool) -> Candidate {

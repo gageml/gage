@@ -60,10 +60,9 @@ this run sets up.
 
 ## Scanners
 
-When no scanner is installed, `gage init` asks whether to install scanners. A
-yes installs every scanner in the `gage` namespace of the scanner source, with
-the scanners they require. With `--yes`, the scanners are installed without
-the question. `--no-scanners` skips the question and installs nothing.
+When no scanner is installed, `gage init` installs every scanner in the `gage`
+namespace of the scanner source, with the scanners they require. The plan shown
+before the confirmation lists them. `--no-scanners` installs nothing.
 
 When one or more scanners are installed, `gage init` leaves them as they are.
 To upgrade them, run [`gage scanner upgrade`](/commands/scanner#scanner-upgrade).
