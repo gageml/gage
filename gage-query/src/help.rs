@@ -100,7 +100,7 @@ It has session, entry, message, tool_use, and tool_use_file, with the stored
 tables' columns, and blame and message_text over the same sessions; no other
 table is present. Its rows key on the native id: id in session, session_id in
 the rest. In its session table modified is the session file's modification time,
-size is the file's size, and created and origin are NULL.
+size is the file's size, and created, site, and origin are NULL.
 
 A stored session's origin ends in its native UUID, so
 SELECT id FROM session WHERE origin LIKE '%/3fefde6c%' on the main store tells
@@ -252,14 +252,15 @@ AND type = 'write' for the sessions that wrote it."#,
     HelpTopic {
         topic: "notes",
         short: "the note, session_note, and note_doc tables",
-        full: r#"note (id, name, target, author, value, text, metadata, created, modified, scan,
-work_id, key). value is the note's JSON text; text is the plain-text form alone and is
+        full: r#"note (id, name, target, author, value, text, metadata, created, site, modified,
+scan, work_id, key). value is the note's JSON text; text is the plain-text form alone and is
 null for a structured note. target names the object the note is on as
 <type>:<id>, null when the note is on none. A scanner writes session:<id>,
 session:<id>#<lines>, or attachment:<id>; the note_write tool writes the two
 session forms; gage note add --target writes any stored object, as in
 note:<id>, issue:<id>, scan:<id>, or dataset:<id>. scan is the scan the note was
-written during. key is the identity under which a scanner's later write replaces
+written during. site is the name of the site that created the note, null for a
+note created before sites were recorded. key is the identity under which a scanner's later write replaces
 or keeps the note, null for a note written without one; an equality on key is
 answered from the index. A scanner task that wrote the note is its author, as
 task:<scanner>:<task>. note_doc (scan_id, note_name, doc, scanner, task) is one

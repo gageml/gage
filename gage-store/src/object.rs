@@ -133,7 +133,7 @@ pub(crate) const FIRST_PARENT_FILE: &str = "first-parent";
 /// written at creation and every later commit of the object copies it,
 /// so it says where the object was created wherever the object is
 /// edited, merged, or held.
-const SITE_FILE: &str = "site";
+pub(crate) const SITE_FILE: &str = "site";
 
 const MARKERS: [&str; 7] = [
     "type",
@@ -1429,7 +1429,7 @@ mod tests {
     use super::*;
     use crate::DatasetStore;
     use crate::note::{NoteEdit, NoteInput, NoteStore, NoteValue};
-    use crate::test_support::{open, open_store, reopen};
+    use crate::test_support::{open, open_store, reopen, without_site};
     use serde_json::json;
 
     fn tree_names(store: &Store, commit: &str) -> Vec<String> {
@@ -2408,31 +2408,6 @@ mod tests {
         store.delete_object(&id).unwrap();
         let (_, tomb) = store.resolve_id(&id).unwrap();
         assert_eq!(cat(&store, &format!("{tomb}:type")), "gage::note 0\n");
-    }
-
-    /// The commit of `id` rewritten with no `site` entry, as a build
-    /// from before sites were recorded wrote it.
-    fn without_site(store: &Store, id: &str) -> String {
-        let tip = store.rev_parse(&object_ref(id)).unwrap().unwrap();
-        let entries: Vec<(String, String, String)> = store
-            .list_tree(&tip)
-            .unwrap()
-            .into_iter()
-            .filter(|e| e.name != SITE_FILE)
-            .map(|e| (e.mode, e.sha, e.name))
-            .collect();
-        let inputs: Vec<TreeInput<'_>> = entries
-            .iter()
-            .map(|(mode, sha, name)| TreeInput { mode, sha, name })
-            .collect();
-        let tree = mktree(store.path(), &inputs).unwrap();
-        let commit = commit_tree(store.path(), &tree, "no site", &[]).unwrap();
-        run(git_in(
-            store.path(),
-            ["update-ref", &object_ref(id), &commit],
-        ))
-        .unwrap();
-        commit
     }
 
     fn body(text: &str) -> ObjectTree {

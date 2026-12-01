@@ -610,9 +610,10 @@ mod tests {
     use gage_registry::driver::DriverRegistry;
     use gage_session::SourceOptions;
     use gage_store::{
-        DatasetStore, IssueInput, IssueStatus, IssueStore, NoteInput, NoteStore, NoteValue,
-        PublishAttrs, PublishFilter, ScanStore, SessionAttrsRecord, SessionDirLayout, SessionSpec,
-        SessionStore, ShareAttrs, ShareStore, StatusReason, Store, TagStore,
+        AttachmentSpec, AttachmentStore, DatasetStore, IssueInput, IssueStatus, IssueStore,
+        NoteInput, NoteStore, NoteValue, PublishAttrs, PublishFilter, ScanDirLayout, ScanStore,
+        SessionAttrsRecord, SessionDirLayout, SessionSpec, SessionStore, ShareAttrs, ShareStore,
+        StatusReason, Store, TagStore,
     };
     use tempfile::TempDir;
 
@@ -976,7 +977,8 @@ mod tests {
             strings(
                 &ctx,
                 "SELECT driver || ' ' || locator FROM session \
-                 WHERE created IS NULL AND origin IS NULL AND modified IS NOT NULL"
+                 WHERE created IS NULL AND site IS NULL AND origin IS NULL \
+                 AND modified IS NOT NULL"
             )
             .await,
             [format!("claude file:{}", file.display())]
@@ -2381,6 +2383,178 @@ mod tests {
         assert_eq!(
             strings(&scoped, "SELECT event FROM issue_event ORDER BY timestamp").await,
             ["create", "status"]
+        );
+    }
+
+    /// Both scan scopes serve `site` for every row that is a store
+    /// object: the scan's sessions, dataset, and attachments, the
+    /// notes it carried, and, once the scan is stored, the scan itself
+    /// and the notes and issues it wrote. The rows an active scan has
+    /// not applied yet, its own row and the notes and issues in its
+    /// directory, are no objects and have none.
+    #[tokio::test]
+    async fn scan_scopes_serve_the_site_of_stored_objects_alone() {
+        let (tmp, store) = open_store();
+        let claude_root = tempfile::tempdir().unwrap();
+        let native_id = "11111111-2222-3333-4444-777777777777";
+        let project_dir = claude_root.path().join("projects").join("-w-proj");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::write(
+            project_dir.join(format!("{native_id}.jsonl")),
+            concat!(
+                r#"{"type":"user","uuid":"u1","timestamp":"2025-01-01T00:00:00Z","message":{"role":"user","content":"hello"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let spec = format!("claude:{}", claude_root.path().display());
+        let registry = DriverRegistry::builtin();
+        let driver = registry.resolve_source(&spec).unwrap().0;
+        let source = driver
+            .open_source(SourceOptions::new(&spec).cache_root(claude_root.path().join("cache")))
+            .unwrap();
+        let mut native = source.open_native(native_id).unwrap();
+        let attached = tmp.path().join("attached");
+        std::fs::create_dir_all(&attached).unwrap();
+        std::fs::write(attached.join("notes.md"), "notes").unwrap();
+
+        let active_id = new_uuid();
+        let active = ScanDirLayout::new(write_scan_dir(tmp.path(), &active_id));
+        let stored_id = new_uuid();
+        let stored = ScanDirLayout::new(write_scan_dir(tmp.path(), &stored_id));
+        let note = |name: &'static str| NoteInput {
+            name,
+            value: NoteValue::Text("v".into()),
+            author: "task:s:t",
+            target: None,
+            metadata: None,
+            work_id: None,
+            key: None,
+        };
+        let issue = || IssueInput {
+            name: "n",
+            title: "t",
+            description: None,
+            author: "task:s:t",
+            status: IssueStatus::Pending,
+            evidence: &[],
+            key: None,
+        };
+        {
+            let store = store.lock().unwrap();
+            let datasets = DatasetStore::from(&*store);
+            let dataset_id = datasets.create().unwrap();
+            datasets
+                .sessions_add(
+                    &dataset_id,
+                    vec![SessionSpec {
+                        driver: driver.as_ref(),
+                        session: native.as_mut(),
+                    }],
+                )
+                .unwrap();
+            let attachment = AttachmentStore::from(&*store)
+                .add(&AttachmentSpec {
+                    name: Some("cfg"),
+                    key: Some("cfg"),
+                    targets: &[],
+                    root: &attached,
+                    includes: &["**".to_string()],
+                    excludes: &[],
+                })
+                .unwrap();
+            datasets
+                .attachments_link(&dataset_id, &[attachment.id])
+                .unwrap();
+            let dataset_commit = datasets.get(&dataset_id).unwrap().commit_sha;
+            let notes = NoteStore::from(&*store);
+            let issues = IssueStore::from(&*store);
+            let commit_of = |id: &str| store.resolve_id(id).unwrap().1;
+            let carried = commit_of(&notes.create(note("carried")).unwrap());
+            let written = commit_of(&notes.create(note("written")).unwrap());
+            let issue_commit = commit_of(&issues.create(issue()).unwrap());
+
+            std::fs::write(active.dataset_link(), format!("{dataset_commit}\n")).unwrap();
+            std::fs::write(active.carried_notes(), format!("{carried}\n")).unwrap();
+            let (note_id, issue_id) = (new_uuid(), new_uuid());
+            notes
+                .write_to_dir(
+                    &active.notes_dir().join(&note_id),
+                    &note_id,
+                    &note("pending"),
+                    &active_id,
+                    None,
+                )
+                .unwrap();
+            issues
+                .write_to_dir(
+                    &active.issues_dir().join(&issue_id),
+                    &issue_id,
+                    &issue(),
+                    &active_id,
+                )
+                .unwrap();
+
+            let link = |name: &str, sha: &str| {
+                std::fs::write(stored.object_dir().join(name), format!("{sha}\n")).unwrap();
+            };
+            link("dataset.link", &dataset_commit);
+            link("notes.link", &written);
+            link("notes_carried.link", &carried);
+            link("issues.link", &issue_commit);
+            std::fs::write(
+                stored.object_dir().join("attrs.json"),
+                r#"{"runtime":"gage 1","started":1000,"stopped":1500,"canceled":false,"tasks":{"total":3,"completed":1,"failed":1}}"#,
+            )
+            .unwrap();
+            ScanStore::from(&*store)
+                .create_from_dir(stored.root())
+                .unwrap();
+        }
+        let site = |name: &str| format!("{name} tester@testhost");
+        let sites = |table: &'static str| {
+            format!(
+                "SELECT concat({table}, ' ', coalesce(site, 'NULL')) FROM \
+                 (SELECT site, '{table}' AS {table} FROM {table}) ORDER BY 1"
+            )
+        };
+
+        let ctx = ContextBuilder::new(Some(Arc::clone(&store)))
+            .scope(ScanScope::scan_dir(active.root()))
+            .build()
+            .await;
+        for table in ["session", "dataset", "attachment"] {
+            assert_eq!(strings(&ctx, &sites(table)).await, [site(table)]);
+        }
+        for table in ["scan", "issue"] {
+            assert_eq!(
+                strings(&ctx, &sites(table)).await,
+                [format!("{table} NULL")]
+            );
+        }
+        assert_eq!(
+            strings(
+                &ctx,
+                "SELECT concat(name, ' ', coalesce(site, 'NULL')) FROM note ORDER BY name"
+            )
+            .await,
+            ["carried tester@testhost", "pending NULL"]
+        );
+
+        let ctx = ContextBuilder::new(Some(store))
+            .scope(ScanScope::stored(&stored_id))
+            .build()
+            .await;
+        for table in ["session", "dataset", "attachment", "scan", "issue"] {
+            assert_eq!(strings(&ctx, &sites(table)).await, [site(table)]);
+        }
+        assert_eq!(
+            strings(
+                &ctx,
+                "SELECT concat(name, ' ', site) FROM note ORDER BY name"
+            )
+            .await,
+            ["carried tester@testhost", "written tester@testhost"]
         );
     }
 

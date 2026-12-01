@@ -29,6 +29,8 @@ pub(crate) fn share_schema() -> SchemaRef {
             DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into())),
             false,
         ),
+        // The site that created the object; null when it records none
+        Field::new("site", DataType::Utf8, true),
         // What the share is for; null when none was given
         Field::new("description", DataType::Utf8, true),
         // The filter spec every member was published with, as the
@@ -65,6 +67,7 @@ impl BatchSource for Source {
         let mut ids = StringBuilder::with_capacity(len, len * 26);
         let mut modifieds = TimestampMillisecondBuilder::with_capacity(len);
         let mut createds = TimestampMillisecondBuilder::with_capacity(len);
+        let mut sites = StringBuilder::new();
         let mut descriptions = StringBuilder::new();
         let mut filters = StringBuilder::new();
         let mut id_displays = StringBuilder::with_capacity(len, len * 8);
@@ -79,6 +82,7 @@ impl BatchSource for Source {
             ids.append_value(&tip.id);
             modifieds.append_value(marker(&tip.id, "modified", tip.modified_ms)?);
             createds.append_value(marker(&tip.id, "created", tip.created_ms)?);
+            sites.append_option(tip.site.as_deref());
             descriptions.append_option(record.attrs.description.as_deref());
             if record.attrs.filters.is_empty() {
                 filters.append_null();
@@ -96,6 +100,7 @@ impl BatchSource for Source {
                 Arc::new(ids.finish()),
                 Arc::new(modifieds.finish().with_timezone("UTC")),
                 Arc::new(createds.finish().with_timezone("UTC")),
+                Arc::new(sites.finish()),
                 Arc::new(descriptions.finish()),
                 Arc::new(filters.finish()),
                 Arc::new(id_displays.finish()),

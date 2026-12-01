@@ -82,7 +82,7 @@ pub enum Order {
 }
 
 /// One tip a selection matched: the object's id, the commit at its
-/// ref, and the commit's timestamps. Everything here comes from the
+/// ref, and the commit's timestamps and site. Everything here comes from the
 /// index; no object is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectedTip {
@@ -92,6 +92,8 @@ pub struct SelectedTip {
     pub version: String,
     pub created_ms: Option<i64>,
     pub modified_ms: Option<i64>,
+    /// The site that created the object, none when it records none
+    pub site: Option<String>,
 }
 
 /// A selection over the current version of every object of one type:
@@ -429,7 +431,7 @@ mod tests {
     use crate::sqlite_index::{INDEX_SCHEMA_VERSION, INDEXED_ATTRS_SNAPSHOT};
     use crate::store::index_path;
     use crate::test_support::{
-        FsckGuard, cache_root_for, fsck_guard, init_for_test, open, open_store,
+        FsckGuard, cache_root_for, fsck_guard, init_for_test, open, open_store, without_site,
     };
     use crate::writer::{TreeInput, mktree, write_blob};
     use gage_session::{
@@ -438,6 +440,7 @@ mod tests {
     };
     use serde_json::json;
     use std::any::Any;
+    use std::collections::HashMap;
     use std::io::Write as _;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
@@ -1120,6 +1123,34 @@ mod tests {
         let b = note(&store, "b");
         NoteStore::from(&store).delete(&a).unwrap();
         assert_eq!(note_ids(&store), vec![b]);
+    }
+
+    /// A selection returns the site each object records without
+    /// reading the object: the site named when it was created, and
+    /// none for an object written before sites were recorded.
+    #[test]
+    fn a_selection_returns_the_site_an_object_records() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (path, _fsck) = init_repo(tmp.path());
+        let mut store = open(&path).unwrap();
+        store.set_site_for_test(Some("ada@engine"));
+        let sited = note(&store, "sited");
+        let old = note(&store, "old");
+        without_site(&store, &old);
+        drop(store);
+
+        let store = open(&path).unwrap();
+        let sites: HashMap<String, Option<String>> = NoteStore::from(&store)
+            .query()
+            .tips()
+            .unwrap()
+            .into_iter()
+            .map(|tip| (tip.id, tip.site))
+            .collect();
+        assert_eq!(
+            sites,
+            HashMap::from([(sited, Some("ada@engine".to_string())), (old, None)])
+        );
     }
 
     #[test]

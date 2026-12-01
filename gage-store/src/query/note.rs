@@ -1,8 +1,8 @@
 //! The `note` table bound to the Gage store: one row per live note
 //! object.
 //!
-//! The index serves `id`, `created`, `modified`, `id_prefix`, and
-//! `locator` for every live note in one query. Every other column
+//! The index serves `id`, `created`, `site`, `modified`, `id_prefix`,
+//! and `locator` for every live note in one query. Every other column
 //! lives in the object and is read only for the rows a projection
 //! needs, one `cat-file` round trip each. Filters on `id` and `name`
 //! equality are applied before any object is read: `id` against the
@@ -79,6 +79,9 @@ pub(crate) fn stored_note_schema() -> SchemaRef {
             DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into())),
             true,
         ),
+        // The site that created the object; null when it records
+        // none, and for a note an active scan wrote
+        Field::new("site", DataType::Utf8, true),
         Field::new(
             "modified",
             DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into())),
@@ -302,6 +305,7 @@ impl StoredNoteExec {
         let mut texts = StringBuilder::new();
         let mut metadatas = StringBuilder::new();
         let mut createds = TimestampMillisecondBuilder::with_capacity(len);
+        let mut sites = StringBuilder::new();
         let mut modifieds = TimestampMillisecondBuilder::with_capacity(len);
         let mut scans = StringBuilder::new();
         let mut work_ids = StringBuilder::new();
@@ -323,6 +327,7 @@ impl StoredNoteExec {
             };
             ids.append_value(&tip.id);
             createds.append_option(tip.created_ms);
+            sites.append_option(tip.site.as_deref());
             modifieds.append_option(tip.modified_ms);
             let n = prefix_len
                 .get(&tip.id)
@@ -370,6 +375,7 @@ impl StoredNoteExec {
                 Arc::new(texts.finish()),
                 Arc::new(metadatas.finish()),
                 Arc::new(createds.finish().with_timezone("UTC")),
+                Arc::new(sites.finish()),
                 Arc::new(modifieds.finish().with_timezone("UTC")),
                 Arc::new(scans.finish()),
                 Arc::new(work_ids.finish()),
@@ -402,6 +408,7 @@ pub(crate) fn note_rows(
     let mut texts = StringBuilder::new();
     let mut metadatas = StringBuilder::new();
     let mut createds = TimestampMillisecondBuilder::with_capacity(len);
+    let mut sites = StringBuilder::new();
     let mut modifieds = TimestampMillisecondBuilder::with_capacity(len);
     let mut scans = StringBuilder::new();
     let mut work_ids = StringBuilder::new();
@@ -423,6 +430,7 @@ pub(crate) fn note_rows(
         texts.append_option(text.map(String::as_str));
         metadatas.append_option(note.metadata.as_ref().map(|m| m.to_string()));
         createds.append_value(note.created_ms);
+        sites.append_option(note.site.as_deref());
         modifieds.append_value(note.modified_ms);
         scans.append_option(note.scan.as_deref());
         work_ids.append_option(note.work_id.as_deref());
@@ -443,6 +451,7 @@ pub(crate) fn note_rows(
             Arc::new(texts.finish()),
             Arc::new(metadatas.finish()),
             Arc::new(createds.finish().with_timezone("UTC")),
+            Arc::new(sites.finish()),
             Arc::new(modifieds.finish().with_timezone("UTC")),
             Arc::new(scans.finish()),
             Arc::new(work_ids.finish()),

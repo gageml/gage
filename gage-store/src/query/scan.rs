@@ -31,6 +31,9 @@ pub(crate) fn scan_schema() -> SchemaRef {
         // The markers; null for an active scan, which is not an object yet
         Field::new("modified", timestamp(), true),
         Field::new("created", timestamp(), true),
+        // The site that created the object; null when it records
+        // none, and for an active scan
+        Field::new("site", DataType::Utf8, true),
         // The run; `runtime`, `stopped`, and `canceled` are null for
         // an active scan
         Field::new("runtime", DataType::Utf8, true),
@@ -58,6 +61,7 @@ pub(crate) struct ScanRow {
     pub id: String,
     pub modified_ms: Option<i64>,
     pub created_ms: Option<i64>,
+    pub site: Option<String>,
     pub runtime: Option<String>,
     pub started_ms: Option<i64>,
     pub stopped_ms: Option<i64>,
@@ -88,11 +92,12 @@ impl ScanRow {
         );
         row.modified_ms = Some(record.modified_ms);
         row.created_ms = Some(record.created_ms);
+        row.site = record.site.clone();
         row
     }
 
     /// The row of a stored scan from its run attributes, without the
-    /// markers. `dataset` is the dataset's id and the commit the scan
+    /// markers and the site. `dataset` is the dataset's id and the commit the scan
     /// read.
     fn stored(
         id: &str,
@@ -105,6 +110,7 @@ impl ScanRow {
             id: id.to_string(),
             modified_ms: None,
             created_ms: None,
+            site: None,
             runtime: Some(attrs.runtime.clone()),
             started_ms: Some(attrs.started),
             stopped_ms: Some(attrs.stopped),
@@ -125,6 +131,7 @@ pub(crate) fn scan_rows(rows: &[ScanRow]) -> Result<RecordBatch> {
     let mut ids = StringBuilder::with_capacity(len, len * 26);
     let mut modifieds = TimestampMillisecondBuilder::with_capacity(len);
     let mut createds = TimestampMillisecondBuilder::with_capacity(len);
+    let mut sites = StringBuilder::new();
     let mut runtimes = StringBuilder::new();
     let mut starteds = TimestampMillisecondBuilder::with_capacity(len);
     let mut stoppeds = TimestampMillisecondBuilder::with_capacity(len);
@@ -142,6 +149,7 @@ pub(crate) fn scan_rows(rows: &[ScanRow]) -> Result<RecordBatch> {
         ids.append_value(&row.id);
         modifieds.append_option(row.modified_ms);
         createds.append_option(row.created_ms);
+        sites.append_option(row.site.as_deref());
         runtimes.append_option(row.runtime.as_deref());
         starteds.append_option(row.started_ms);
         stoppeds.append_option(row.stopped_ms);
@@ -162,6 +170,7 @@ pub(crate) fn scan_rows(rows: &[ScanRow]) -> Result<RecordBatch> {
             Arc::new(ids.finish()),
             Arc::new(modifieds.finish().with_timezone("UTC")),
             Arc::new(createds.finish().with_timezone("UTC")),
+            Arc::new(sites.finish()),
             Arc::new(runtimes.finish()),
             Arc::new(starteds.finish().with_timezone("UTC")),
             Arc::new(stoppeds.finish().with_timezone("UTC")),
@@ -215,6 +224,7 @@ impl BatchSource for Source {
             );
             row.modified_ms = Some(marker(&tip.id, "modified", tip.modified_ms)?);
             row.created_ms = Some(marker(&tip.id, "created", tip.created_ms)?);
+            row.site = tip.site.clone();
             rows.push(row);
         }
         scan_rows(&rows)

@@ -100,6 +100,9 @@ fn stored_session_schema() -> SchemaRef {
             DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into())),
             false,
         ),
+        // The site that created the object; null when it records
+        // none, and for an external session, which is no object
+        Field::new("site", DataType::Utf8, true),
         // Provenance
         Field::new("session_type", DataType::Utf8, false),
         Field::new("driver", DataType::Utf8, false),
@@ -424,6 +427,7 @@ impl StoredSessionExec {
         let mut locators = StringBuilder::with_capacity(len, len * 44);
         let mut modifieds = TimestampMillisecondBuilder::with_capacity(len);
         let mut createds = TimestampMillisecondBuilder::with_capacity(len);
+        let mut sites = StringBuilder::new();
         let mut session_types = StringBuilder::new();
         let mut drivers = StringBuilder::new();
         let mut content_formats = StringBuilder::new();
@@ -454,6 +458,7 @@ impl StoredSessionExec {
             // malformed object, not a null
             modifieds.append_value(marker(tip, "modified", tip.modified_ms)?);
             createds.append_value(marker(tip, "created", tip.created_ms)?);
+            sites.append_option(tip.site.as_deref());
 
             let Some(record) = record else {
                 derived.append(None).map_err(summary_encode)?;
@@ -491,6 +496,7 @@ impl StoredSessionExec {
             locators.append_value(r.dir.display().to_string());
             modifieds.append_value(r.attrs_modified_ms);
             createds.append_value(r.attrs_modified_ms);
+            sites.append_null();
             derived
                 .append(Some(&r.attrs.summary))
                 .map_err(summary_encode)?;
@@ -511,6 +517,7 @@ impl StoredSessionExec {
                 Arc::new(projects.finish()),
                 Arc::new(modifieds.finish().with_timezone("UTC")),
                 Arc::new(createds.finish().with_timezone("UTC")),
+                Arc::new(sites.finish()),
                 Arc::new(session_types.finish()),
                 Arc::new(drivers.finish()),
                 Arc::new(content_formats.finish()),

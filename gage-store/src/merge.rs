@@ -628,7 +628,7 @@ mod tests {
     use crate::note::{NoteEdit, NoteInput, NoteStore, NoteValue};
     use crate::refs::object_ref;
     use crate::remote::{RemoteStore, Repository};
-    use crate::session::tests::{attrs_with_origin, write_session_dir};
+    use crate::session::tests::{FakeDriver, attrs_with_origin, fake, write_session_dir};
     use crate::test_support::open_store;
     use crate::{
         DatasetStore, PublishAttrs, SessionAttrsRecord, SessionStore, ShareAttrs, ShareStore,
@@ -1112,6 +1112,58 @@ mod tests {
         assert_eq!(tip(&b, &published), replaced);
         assert_eq!(b.walk_parent_chain(&replaced).unwrap(), [replaced]);
         assert_ne!(outcome(&report, &plain), &Outcome::Replaced);
+    }
+
+    /// A merge leaves a session with no less content than the store
+    /// held: a local session that grew after the remote took it stays
+    /// as it is, two adds of one session keep the longer, and content
+    /// that is not an extension of the other side's is a conflict that
+    /// leaves the local session alone.
+    #[test]
+    fn a_merge_never_shortens_a_session() {
+        let add = |store: &Store, content: &str| {
+            SessionStore::from(store)
+                .add(&FakeDriver, &mut fake("s1", &[("session.jsonl", content)]))
+                .unwrap()
+                .id
+        };
+        let content = |store: &Store, id: &str| {
+            let spec = format!("{}:files.d/session.jsonl", object_ref(id));
+            run(git_in(store.path(), ["cat-file", "-p", &spec])).unwrap()
+        };
+
+        // The remote holds the session as it was backed up, and the
+        // local session has grown since
+        let (_dir, a, b) = pair();
+        let id = add(&a, "one\n");
+        pull(&b, "a", None);
+        add(&b, "one\ntwo\n");
+        let report = pull(&b, "a", None);
+        assert_eq!(outcome(&report, &id), &Outcome::Ahead);
+        assert_eq!(content(&b, &id), "one\ntwo\n");
+
+        // Each store added the session itself, and the local one is longer
+        let (_dir, a, b) = pair();
+        add(&a, "one\n");
+        add(&b, "one\ntwo\n");
+        let report = pull(&b, "a", None);
+        assert_eq!(outcome(&report, &id), &Outcome::Merged);
+        assert_eq!(content(&b, &id), "one\ntwo\n");
+
+        // The remote one is longer
+        let report = pull(&a, "b", None);
+        assert_ne!(outcome(&report, &id), &Outcome::Conflict(Conflict::Object));
+        assert_eq!(content(&a, &id), "one\ntwo\n");
+
+        // Neither extends the other
+        let (_dir, a, b) = pair();
+        add(&a, "one\nthree\n");
+        add(&b, "one\ntwo\n");
+        let before = tip(&b, &id);
+        let report = pull(&b, "a", None);
+        assert_eq!(outcome(&report, &id), &Outcome::Conflict(Conflict::Object));
+        assert_eq!(tip(&b, &id), before);
+        assert_eq!(content(&b, &id), "one\ntwo\n");
     }
 
     #[test]

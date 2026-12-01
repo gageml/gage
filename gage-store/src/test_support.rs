@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::git::{git_in, run};
-use crate::object::object_ref;
+use crate::object::{SITE_FILE, object_ref};
 use crate::writer::{TreeInput, commit_tree, mktree, write_blob};
 use crate::{Store, StoreError, init_with_cache_root};
 
@@ -92,6 +92,32 @@ pub(crate) fn plant_entry(store: &Store, id: &str, name: &str, mode: &str, sha: 
         .collect();
     let tree = mktree(store.path(), &inputs).unwrap();
     let commit = commit_tree(store.path(), &tree, "planted", &[]).unwrap();
+    run(git_in(
+        store.path(),
+        ["update-ref", &object_ref(id), &commit],
+    ))
+    .unwrap();
+    commit
+}
+
+/// The commit of `id` rewritten with no `site` entry, as a build from
+/// before sites were recorded wrote it. The index sees the move at
+/// the next open; see [`reopen`].
+pub(crate) fn without_site(store: &Store, id: &str) -> String {
+    let tip = store.rev_parse(&object_ref(id)).unwrap().unwrap();
+    let entries: Vec<(String, String, String)> = store
+        .list_tree(&tip)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.name != SITE_FILE)
+        .map(|e| (e.mode, e.sha, e.name))
+        .collect();
+    let inputs: Vec<TreeInput<'_>> = entries
+        .iter()
+        .map(|(mode, sha, name)| TreeInput { mode, sha, name })
+        .collect();
+    let tree = mktree(store.path(), &inputs).unwrap();
+    let commit = commit_tree(store.path(), &tree, "no site", &[]).unwrap();
     run(git_in(
         store.path(),
         ["update-ref", &object_ref(id), &commit],
