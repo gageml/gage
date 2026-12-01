@@ -5,11 +5,10 @@
 //! fetch refspec `+refs/gage/1/*:refs/remotes/<name>/gage/1/*`, so a
 //! `git fetch <name>` tracks the remote's Gage refs and nothing else,
 //! and turns tag auto-following off, since Gage tags are not under
-//! `refs/tags/`. A remote has at most one role. A backup remote
-//! carries `gage-backup = true`, which the store's `pre-push` hook
-//! reads and which `backup` requires. A mirror carries
-//! `gage-mirror = true`. A build that predates the mirror role reads a
-//! backup remote as it always did and ignores the mirror key.
+//! `refs/tags/`. A remote has at most one role, which `gage-role`
+//! holds as `backup` or `mirror`. The store's `pre-push` hook reads the
+//! key and accepts any push to a backup remote, and `backup` requires
+//! the role.
 //! `gage-push` and `gage-fetch` each hold the objects a push or a
 //! fetch of the remote takes when none is named, one value per object.
 //! They parallel git's `remote.<name>.push` and `remote.<name>.fetch`
@@ -86,13 +85,9 @@ impl RemoteRole {
         }
     }
 
-    /// The config key under `remote.<name>.` that records the role.
-    /// The backup key is the one the store's `pre-push` hook reads.
-    fn key(self) -> &'static str {
-        match self {
-            RemoteRole::Backup => BACKUP_KEY,
-            RemoteRole::Mirror => MIRROR_KEY,
-        }
+    /// The role `value` names, as [`RemoteRole::as_str`] writes it.
+    fn from_name(value: &str) -> Option<RemoteRole> {
+        RemoteRole::ALL.into_iter().find(|r| r.as_str() == value)
     }
 }
 
@@ -188,8 +183,7 @@ pub struct RemoteDiff {
     pub withheld: usize,
 }
 
-const BACKUP_KEY: &str = "gage-backup";
-const MIRROR_KEY: &str = "gage-mirror";
+const ROLE_KEY: &str = "gage-role";
 const PUSH_KEY: &str = "gage-push";
 const FETCH_KEY: &str = "gage-fetch";
 
@@ -380,7 +374,11 @@ impl RemoteStore<'_> {
         if let Some(role) = role {
             run(git_in(
                 path,
-                ["config", &format!("remote.{name}.{}", role.key()), "true"],
+                [
+                    "config",
+                    &format!("remote.{name}.{ROLE_KEY}"),
+                    role.as_str(),
+                ],
             ))?;
         }
         Ok(Remote {
@@ -464,21 +462,15 @@ impl RemoteStore<'_> {
                 fetch: !remote.fetch.is_empty(),
             });
         }
-        // The other role's key goes first, so no failure between the
-        // two writes leaves the remote with both roles
-        for other in RemoteRole::ALL {
-            if Some(other) != role {
-                self.unset(&format!("remote.{name}.{}", other.key()))?;
-            }
-        }
-        if let Some(role) = role {
-            let key = format!("remote.{name}.{}", role.key());
-            run(git_in(
+        let key = format!("remote.{name}.{ROLE_KEY}");
+        match role {
+            Some(role) => run(git_in(
                 self.store.path(),
-                ["config", "--replace-all", &key, "true"],
-            ))?;
+                ["config", "--replace-all", &key, role.as_str()],
+            ))
+            .map(|_output| ()),
+            None => self.unset(&key),
         }
-        Ok(())
     }
 
     /// Remove every value of config `key`. A key with no value is left
@@ -582,15 +574,15 @@ impl RemoteStore<'_> {
             .ok_or_else(|| StoreError::RemoteNotFound(name.to_string()))
     }
 
-    /// Every remote in name order. A remote whose config records both
-    /// roles is [`StoreError::RemoteRoles`].
+    /// Every remote in name order. A remote whose config records a
+    /// role this build does not know is [`StoreError::RemoteRole`].
     pub fn list(&self) -> Result<Vec<Remote>, StoreError> {
         let output = match run(git_in(
             self.store.path(),
             [
                 "config",
                 "--get-regexp",
-                r"^remote\..+\.(url|gage-backup|gage-mirror|gage-push|gage-fetch)$",
+                r"^remote\..+\.(url|gage-role|gage-push|gage-fetch)$",
             ],
         )) {
             Ok(output) => output,
@@ -1007,14 +999,13 @@ fn capture_transport(mut cmd: Command) -> Result<(ExitStatus, String), StoreErro
 }
 
 /// Parse `git config --get-regexp` lines of the form
-/// `remote.<name>.url <url>`, `remote.<name>.gage-backup <bool>`,
-/// `remote.<name>.gage-mirror <bool>`, and
+/// `remote.<name>.url <url>`, `remote.<name>.gage-role <role>`, and
 /// `remote.<name>.gage-push <object>` into remotes, in name order. A
 /// remote name may hold dots, so the key is split at its last dot. A
 /// default object key has one line per object, in the order set. A
-/// role key counts when its value is `true`, which is what the
-/// `pre-push` hook accepts; a remote with both role keys set is
-/// [`StoreError::RemoteRoles`].
+/// role that is not one of [`RemoteRole::ALL`] is
+/// [`StoreError::RemoteRole`]: a remote whose role is not known is not
+/// treated as one with no role, which every command would serve.
 fn parse_remote_config(output: &str) -> Result<Vec<Remote>, StoreError> {
     let mut remotes: BTreeMap<String, Remote> = BTreeMap::new();
     for line in output.lines() {
@@ -1034,30 +1025,19 @@ fn parse_remote_config(output: &str) -> Result<Vec<Remote>, StoreError> {
             push: Vec::new(),
             fetch: Vec::new(),
         });
-        let role = match field {
-            "url" => {
-                remote.url = value.to_string();
-                continue;
+        match field {
+            "url" => remote.url = value.to_string(),
+            PUSH_KEY => remote.push.push(value.to_string()),
+            FETCH_KEY => remote.fetch.push(value.to_string()),
+            ROLE_KEY => {
+                let role = RemoteRole::from_name(value).ok_or_else(|| StoreError::RemoteRole {
+                    name: name.to_string(),
+                    role: value.to_string(),
+                })?;
+                remote.role = Some(role);
             }
-            PUSH_KEY => {
-                remote.push.push(value.to_string());
-                continue;
-            }
-            FETCH_KEY => {
-                remote.fetch.push(value.to_string());
-                continue;
-            }
-            BACKUP_KEY => RemoteRole::Backup,
-            MIRROR_KEY => RemoteRole::Mirror,
-            _ => continue,
-        };
-        if value != "true" {
-            continue;
+            _ => {}
         }
-        if remote.role.is_some_and(|held| held != role) {
-            return Err(StoreError::RemoteRoles(name.to_string()));
-        }
-        remote.role = Some(role);
     }
     Ok(remotes.into_values().collect())
 }
@@ -1123,10 +1103,10 @@ mod tests {
         assert!(!config.contains("refs/heads/*"), "{config}");
         assert!(config.contains("remote.share.tagopt=--no-tags"), "{config}");
         assert!(
-            config.contains("remote.offsite.gage-backup=true"),
+            config.contains("remote.offsite.gage-role=backup"),
             "{config}"
         );
-        assert!(!config.contains("remote.share.gage-backup"), "{config}");
+        assert!(!config.contains("remote.share.gage-role"), "{config}");
     }
 
     /// The default objects of each direction are kept apart, read
@@ -1253,8 +1233,8 @@ mod tests {
         ));
     }
 
-    /// A role is one config key, a new role takes the place of the
-    /// one before it, and clearing leaves neither key.
+    /// A role is one config key with one value, a new role takes the
+    /// place of the one before it, and clearing removes the key.
     #[test]
     fn a_role_is_added_replaced_and_cleared() {
         let dir = tempfile::tempdir().unwrap();
@@ -1268,24 +1248,22 @@ mod tests {
             .unwrap();
         assert_eq!(added.role, Some(RemoteRole::Mirror));
         assert_eq!(role("site"), Some(RemoteRole::Mirror));
-        assert!(config().contains("remote.site.gage-mirror=true"));
-        assert!(!config().contains("remote.site.gage-backup"));
+        assert!(config().contains("remote.site.gage-role=mirror"));
 
         remotes.set_role("site", Some(RemoteRole::Backup)).unwrap();
         assert_eq!(role("site"), Some(RemoteRole::Backup));
-        assert!(config().contains("remote.site.gage-backup=true"));
-        assert!(!config().contains("remote.site.gage-mirror"));
+        assert!(config().contains("remote.site.gage-role=backup"));
+        assert!(!config().contains("gage-role=mirror"));
 
         remotes.set_role("site", Some(RemoteRole::Mirror)).unwrap();
         assert_eq!(role("site"), Some(RemoteRole::Mirror));
-        assert!(!config().contains("remote.site.gage-backup"));
+        assert!(!config().contains("gage-role=backup"));
 
         remotes.set_role("site", None).unwrap();
         // Clearing a role the remote does not have is not an error
         remotes.set_role("site", None).unwrap();
         assert_eq!(role("site"), None);
-        assert!(!config().contains("gage-backup"), "{}", config());
-        assert!(!config().contains("gage-mirror"), "{}", config());
+        assert!(!config().contains("gage-role"), "{}", config());
 
         assert!(matches!(
             remotes.set_role("nope", Some(RemoteRole::Backup)),
@@ -1366,39 +1344,28 @@ mod tests {
         assert_eq!(remotes.get("up").unwrap().role, Some(RemoteRole::Backup));
     }
 
-    /// A config that records both roles for one remote is an error
-    /// that names the remote, for every read of the remotes.
+    /// A role this build does not know is an error that names the
+    /// remote, for every read of the remotes.
     #[test]
-    fn a_remote_with_both_roles_is_an_error_that_names_it() {
+    fn a_remote_with_an_unknown_role_is_an_error_that_names_it() {
         let dir = tempfile::tempdir().unwrap();
         let (store, _fsck) = open_store(dir.path());
         let remotes = RemoteStore::from(&store);
-        remotes
-            .add("both", "/srv/both.git", Some(RemoteRole::Backup))
-            .unwrap();
+        remotes.add("odd", "/srv/odd.git", None).unwrap();
         run(git_in(
             store.path(),
-            ["config", "remote.both.gage-mirror", "true"],
+            ["config", "remote.odd.gage-role", "archive"],
         ))
         .unwrap();
 
         let err = remotes.list().unwrap_err();
-        assert!(matches!(&err, StoreError::RemoteRoles(n) if n == "both"));
+        assert!(matches!(&err, StoreError::RemoteRole { name, .. } if name == "odd"));
         assert_eq!(
             err.to_string(),
-            "remote both records both the backup and the mirror role \
-             (remote.both.gage-backup and remote.both.gage-mirror in the store's Git config); \
-             unset one of them"
+            "remote odd has the role \"archive\", which is not backup or mirror; set \
+             remote.odd.gage-role in the store's Git config to one of them, or unset it"
         );
-        assert!(remotes.get("both").is_err());
-
-        // A role key that is not true is not a role
-        run(git_in(
-            store.path(),
-            ["config", "remote.both.gage-backup", "false"],
-        ))
-        .unwrap();
-        assert_eq!(remotes.get("both").unwrap().role, Some(RemoteRole::Mirror));
+        assert!(remotes.get("odd").is_err());
     }
 
     #[test]
@@ -2038,11 +2005,11 @@ mod tests {
 
     #[test]
     fn parses_remote_config_with_dotted_names() {
-        let output = "remote.a.b.url /x.git\nremote.a.b.gage-backup true\n\
+        let output = "remote.a.b.url /x.git\nremote.a.b.gage-role backup\n\
                       remote.a.b.gage-push work\nremote.a.b.gage-push 7zzz\n\
                       remote.c.url /y.git\nremote.c.gage-fetch theirs\n\
-                      remote.d.url /z.git\nremote.d.gage-mirror true\n\
-                      remote.e.url /w.git\nremote.e.gage-backup false\n";
+                      remote.d.url /z.git\nremote.d.gage-role mirror\n\
+                      remote.e.url /w.git\n";
         assert_eq!(
             parse_remote_config(output).unwrap(),
             [
@@ -2077,10 +2044,10 @@ mod tests {
             ]
         );
 
-        let both = "remote.x.y.gage-mirror true\nremote.x.y.gage-backup true\n";
+        let unknown = "remote.x.y.gage-role archive\n";
         assert!(matches!(
-            parse_remote_config(both),
-            Err(StoreError::RemoteRoles(n)) if n == "x.y"
+            parse_remote_config(unknown),
+            Err(StoreError::RemoteRole { name, role }) if name == "x.y" && role == "archive"
         ));
     }
 }

@@ -52,9 +52,9 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 - The scanner API level is 3. Gage still runs a scanner written for level 2
 - `gage remote add --backup` and `gage remote edit --backup` and `--no-backup`
   are replaced by `--role <ROLE>` and, on `edit`, `--no-role`. A role is
-  `backup` or `mirror`. A remote that was added with `--backup` is a backup
-  remote and needs no change. `gage remote list` shows a `Role` column in place
-  of `Backup`
+  `backup` or `mirror`. A remote that was added with `--backup` has no role until
+  it is given one: run `gage remote edit <NAME> --role backup`, or `gage backup`
+  refuses it. `gage remote list` shows a `Role` column in place of `Backup`
 - A backup remote is used by `gage backup` and `gage restore` alone.
   `gage push`, `gage fetch`, `gage merge`, and `gage pull` refuse one with an
   error that names the command to use: `gage backup` to send the store and

@@ -26,7 +26,7 @@ pub const STORE_VERSION: u32 = crate::refs::GENERATION;
 /// `gage.hookVersion`. Bumped with any change to either script; a
 /// store whose recorded version differs has its hooks rewritten at
 /// open, so an upgraded build repairs every store it touches.
-pub const HOOK_VERSION: u32 = 2;
+pub const HOOK_VERSION: u32 = 3;
 const HOOK_VERSION_KEY: &str = "gage.hookVersion";
 
 /// Settings every store carries. `denyDeletes` and `denyNonFastForwards`
@@ -944,7 +944,7 @@ mod tests {
         rejected(raw_push(&source_path, "offsite", &b_refspec, None));
         run(git_in(
             &source_path,
-            ["config", "remote.offsite.gage-backup", "true"],
+            ["config", "remote.offsite.gage-role", "backup"],
         ))
         .unwrap();
         raw_push(&source_path, "offsite", &b_refspec, None).unwrap();

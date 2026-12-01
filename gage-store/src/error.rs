@@ -105,9 +105,9 @@ pub enum StoreError {
     RemoteNotFound(String),
     /// A default object of a remote that is empty or holds whitespace
     RemoteObject(String),
-    /// A remote whose config records both the backup and the mirror
-    /// role
-    RemoteRoles(String),
+    /// A remote whose config records a role this build does not know:
+    /// the remote and the role
+    RemoteRole { name: String, role: String },
     /// A role for a remote that records default objects: `push` and
     /// `fetch` say which directions record one
     RemoteRoleDefaults {
@@ -300,11 +300,10 @@ impl fmt::Display for StoreError {
                 f,
                 "invalid object {object:?}: an object is a tag, an ID, or an ID prefix"
             ),
-            StoreError::RemoteRoles(name) => write!(
+            StoreError::RemoteRole { name, role } => write!(
                 f,
-                "remote {name} records both the backup and the mirror role \
-                 (remote.{name}.gage-backup and remote.{name}.gage-mirror in the store's Git \
-                 config); unset one of them"
+                "remote {name} has the role {role:?}, which is not backup or mirror; set \
+                 remote.{name}.gage-role in the store's Git config to one of them, or unset it"
             ),
             StoreError::RemoteRoleDefaults {
                 name,
@@ -407,7 +406,7 @@ impl std::error::Error for StoreError {
             | StoreError::RemoteExists(_)
             | StoreError::RemoteNotFound(_)
             | StoreError::RemoteObject(_)
-            | StoreError::RemoteRoles(_)
+            | StoreError::RemoteRole { .. }
             | StoreError::RemoteRoleDefaults { .. }
             | StoreError::RemoteDefaultRole { .. }
             | StoreError::RemoteNotFetched(_)
