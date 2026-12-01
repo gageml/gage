@@ -321,12 +321,26 @@ pub fn open_stored(stored_remote: Option<&str>) -> Result<Store, StoreError> {
     }
 }
 
-/// The error of a command that writes sessions and was given
+/// The error of a command that writes the store and was given
 /// `--stored-remote`: `<command>: --stored-remote does not apply; ...`.
 pub fn stored_remote_is_read_only(command: &str) -> CliError {
     CliError::message(format!(
-        "{command}: --stored-remote does not apply; sessions fetched from a remote are read only"
+        "{command}: --stored-remote does not apply; objects fetched from a remote are read only"
     ))
+}
+
+/// The remote a command group's `--stored-remote` names, or the
+/// refusal when the subcommand is one the option does not apply to.
+/// `refused` is that subcommand's name, and `None` for a subcommand
+/// that reads.
+pub fn stored_remote_for_read(
+    stored_remote: Option<String>,
+    refused: Option<&str>,
+) -> Result<Option<String>, CliError> {
+    match (stored_remote, refused) {
+        (Some(_), Some(command)) => Err(stored_remote_is_read_only(command)),
+        (remote, _) => Ok(remote),
+    }
 }
 
 /// The default driver, or `command: <error>`

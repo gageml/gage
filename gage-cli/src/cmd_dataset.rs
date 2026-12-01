@@ -33,7 +33,7 @@ use crate::session_filter::{
     preview_sessions, select_sessions, stored_session_lines,
 };
 use crate::size_limit::SizeLimitArgs;
-use crate::source::SOURCE_HELP;
+use crate::source::{self, SOURCE_HELP};
 use crate::style::{self, IdKind, styled_id};
 
 #[derive(Subcommand)]
@@ -632,8 +632,23 @@ pub(crate) fn add_native_to_dataset(
     Ok(outcomes)
 }
 
-pub async fn list(args: DatasetListArgs) -> Result<(), CliError> {
-    let store = open_store("gage dataset list")?;
+impl DatasetCommand {
+    /// The command's name when it writes the store, which
+    /// `--stored-remote` does not apply to
+    pub fn writes(&self) -> Option<&'static str> {
+        match self {
+            DatasetCommand::List(_) | DatasetCommand::Show(_) => None,
+            DatasetCommand::Add(_) => Some("gage dataset add"),
+            DatasetCommand::Refresh(_) => Some("gage dataset refresh"),
+            DatasetCommand::Delete(_) => Some("gage dataset delete"),
+            DatasetCommand::Link(_) => Some("gage dataset link"),
+            DatasetCommand::Unlink(_) => Some("gage dataset unlink"),
+        }
+    }
+}
+
+pub async fn list(stored_remote: Option<String>, args: DatasetListArgs) -> Result<(), CliError> {
+    let store = source::open_stored(stored_remote.as_deref()).context("gage dataset list")?;
     let ctx = ContextBuilder::new(Some(Arc::new(Mutex::new(store))))
         .build()
         .await;
@@ -711,8 +726,9 @@ pub async fn list(args: DatasetListArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-pub async fn show(args: DatasetShowArgs) -> Result<(), CliError> {
-    let store = Arc::new(Mutex::new(open_store("gage dataset show")?));
+pub async fn show(stored_remote: Option<String>, args: DatasetShowArgs) -> Result<(), CliError> {
+    let store = source::open_stored(stored_remote.as_deref()).context("gage dataset show")?;
+    let store = Arc::new(Mutex::new(store));
     let (record, sessions, attachments, tags, header) = {
         let store = store.lock().unwrap();
         let datasets = DatasetStore::from(&*store);
@@ -1056,6 +1072,7 @@ mod tests {
         let cli = Cli::try_parse_from([&["gage", "dataset", "add"], argv].concat())?;
         let Command::Dataset {
             command: DatasetCommand::Add(args),
+            ..
         } = cli.command
         else {
             panic!("expected a dataset add");

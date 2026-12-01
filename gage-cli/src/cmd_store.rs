@@ -18,6 +18,7 @@ use crate::cmd_remote::remote_line;
 use crate::dialog;
 use crate::error::CliError;
 use crate::human::{count, format_size};
+use crate::source;
 use crate::style;
 
 #[derive(Subcommand)]
@@ -83,6 +84,15 @@ pub struct ViewArgs {
     /// Object to select on open (ID or prefix)
     #[arg(value_name = "OBJECT")]
     object: Option<String>,
+
+    /// View objects fetched from remote
+    #[arg(
+        short = 'R',
+        long,
+        value_name = "NAME",
+        long_help = format!("View objects fetched from remote\n\n{}", source::STORED_REMOTE_HELP)
+    )]
+    stored_remote: Option<String>,
 }
 
 #[derive(Args)]
@@ -150,7 +160,13 @@ pub fn run(command: StoreCommand) -> Result<(), CliError> {
         }
         _ => {}
     }
-    let store = open_store()?;
+    // The view alone reads through the handle's objects. `ls` and
+    // `cat` take paths, and a path names a remote's objects itself.
+    let stored_remote = match &command {
+        StoreCommand::View(args) => args.stored_remote.as_deref(),
+        _ => None,
+    };
+    let store = source::open_stored(stored_remote).context("gage store")?;
     match command {
         StoreCommand::Init => unreachable!("handled above"),
         StoreCommand::Index(_) => index_status(&store),
@@ -218,12 +234,6 @@ fn delete(store: &Store, args: DeleteArgs) -> Result<(), CliError> {
         }
         Ok(format!("Deleted {}", count(deleted, "object")).into())
     })
-}
-
-/// Open the default store, or `gage store: <error>`
-fn open_store() -> Result<Store, CliError> {
-    let store = Store::open(&gage_store::store_path()).context("gage store")?;
-    Ok(store)
 }
 
 fn init() -> Result<(), CliError> {

@@ -34,6 +34,7 @@ use crate::cmd_session::{column, run_query};
 use crate::dialog::{self, DialogError};
 use crate::error::CliError;
 use crate::human::count;
+use crate::source;
 use crate::style::{self, IdKind, styled_id};
 use crate::text_arg::text_value;
 
@@ -138,15 +139,15 @@ pub struct IssueCloseArgs {
     #[arg(required = true)]
     ids: Vec<String>,
 
-    /// Close issue as "completed"
+    /// Close as "completed"
     #[arg(short, long)]
     completed: bool,
 
-    /// Close issue as "wontfix"
+    /// Close as "wontfix"
     #[arg(short, long)]
     wontfix: bool,
 
-    /// Close issue as "duplicate" of issue (ID or prefix)
+    /// Close as "duplicate" of issue (ID or prefix)
     #[arg(short, long, value_name = "ISSUE")]
     duplicate: Option<String>,
 
@@ -216,8 +217,23 @@ fn open_store(command: &str) -> anyhow::Result<Store> {
     Store::open(&gage_store::store_path()).context(command.to_string())
 }
 
-pub async fn list(args: IssueListArgs) -> Result<(), CliError> {
-    let store = open_store("gage issue list")?;
+impl IssueCommand {
+    /// The command's name when it writes the store, which
+    /// `--stored-remote` does not apply to
+    pub fn writes(&self) -> Option<&'static str> {
+        match self {
+            IssueCommand::List(_) | IssueCommand::Show(_) => None,
+            IssueCommand::Add(_) => Some("gage issue add"),
+            IssueCommand::Delete(_) => Some("gage issue delete"),
+            IssueCommand::Close(_) => Some("gage issue close"),
+            IssueCommand::Open(_) => Some("gage issue open"),
+            IssueCommand::Comment(_) => Some("gage issue comment"),
+        }
+    }
+}
+
+pub async fn list(stored_remote: Option<String>, args: IssueListArgs) -> Result<(), CliError> {
+    let store = source::open_stored(stored_remote.as_deref()).context("gage issue list")?;
     let ctx = ContextBuilder::new(Some(Arc::new(Mutex::new(store))))
         .build()
         .await;
@@ -344,8 +360,8 @@ fn sql_str(s: &str) -> String {
     s.replace('\'', "''")
 }
 
-pub async fn show(args: IssueShowArgs) -> Result<(), CliError> {
-    let store = open_store("gage issue show")?;
+pub async fn show(stored_remote: Option<String>, args: IssueShowArgs) -> Result<(), CliError> {
+    let store = source::open_stored(stored_remote.as_deref()).context("gage issue show")?;
     // The prefix resolves through the store; the rows come from SQL
     let found = store
         .resolve_in(&args.id, Some(ISSUE_TYPE))

@@ -22,6 +22,7 @@ use crate::cmd_session::run_query;
 use crate::dialog::{self, DialogError};
 use crate::error::CliError;
 use crate::human::count;
+use crate::source;
 use crate::style::{self, IdKind, styled_id};
 use crate::target::resolve_target;
 use crate::text_arg::text_value;
@@ -150,8 +151,21 @@ pub struct NoteDeleteArgs {
     yes: bool,
 }
 
-pub async fn list(args: NoteListArgs) -> Result<(), CliError> {
-    let store = Store::open(&gage_store::store_path()).context("gage note list")?;
+impl NoteCommand {
+    /// The command's name when it writes the store, which
+    /// `--stored-remote` does not apply to
+    pub fn writes(&self) -> Option<&'static str> {
+        match self {
+            NoteCommand::List(_) | NoteCommand::Show(_) => None,
+            NoteCommand::Add(_) => Some("gage note add"),
+            NoteCommand::Edit(_) => Some("gage note edit"),
+            NoteCommand::Delete(_) => Some("gage note delete"),
+        }
+    }
+}
+
+pub async fn list(stored_remote: Option<String>, args: NoteListArgs) -> Result<(), CliError> {
+    let store = source::open_stored(stored_remote.as_deref()).context("gage note list")?;
     let ctx = ContextBuilder::new(Some(Arc::new(Mutex::new(store))))
         .build()
         .await;
@@ -425,8 +439,8 @@ fn env_user() -> Option<String> {
         .filter(|u| !u.is_empty())
 }
 
-pub async fn show(args: NoteShowArgs) -> Result<(), CliError> {
-    let store = Store::open(&gage_store::store_path()).context("gage note show")?;
+pub async fn show(stored_remote: Option<String>, args: NoteShowArgs) -> Result<(), CliError> {
+    let store = source::open_stored(stored_remote.as_deref()).context("gage note show")?;
     // The prefix resolves through the store; the row comes from SQL
     let found = store
         .resolve_in(&args.id, Some(NOTE_TYPE))

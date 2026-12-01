@@ -43,6 +43,7 @@ use crate::human::{count, format_elapsed_ms, format_size};
 use crate::progress;
 use crate::scanner_attach::{self, describe};
 use crate::scanner_spec;
+use crate::source;
 use crate::style::{self, IdKind, styled_id};
 use crate::target::resolve_target;
 
@@ -334,8 +335,20 @@ fn link_to_dataset(
     Ok((dataset_id, linked))
 }
 
-pub async fn list(args: AttachmentListArgs) -> Result<(), CliError> {
-    let store = open_store("gage attachment list")?;
+impl AttachmentCommand {
+    /// The command's name when it writes the store, which
+    /// `--stored-remote` does not apply to
+    pub fn writes(&self) -> Option<&'static str> {
+        match self {
+            AttachmentCommand::List(_) | AttachmentCommand::Show(_) => None,
+            AttachmentCommand::Add(_) => Some("gage attachment add"),
+            AttachmentCommand::Delete(_) => Some("gage attachment delete"),
+        }
+    }
+}
+
+pub async fn list(stored_remote: Option<String>, args: AttachmentListArgs) -> Result<(), CliError> {
+    let store = source::open_stored(stored_remote.as_deref()).context("gage attachment list")?;
     // With --dataset the rows are the dataset's attachments in dataset order;
     // otherwise every live attachment, newest modified first
     let (from, order) = match args.dataset.as_deref() {
@@ -469,8 +482,8 @@ fn targets_cell(targets: &datafusion::arrow::array::ArrayRef) -> String {
     }
 }
 
-pub fn show(args: AttachmentShowArgs) -> Result<(), CliError> {
-    let store = open_store("gage attachment show")?;
+pub fn show(stored_remote: Option<String>, args: AttachmentShowArgs) -> Result<(), CliError> {
+    let store = source::open_stored(stored_remote.as_deref()).context("gage attachment show")?;
     let attachments = AttachmentStore::from(&store);
     let record = resolve(&attachments, &args.attachment)
         .map_err(|e| CliError::message(format!("gage attachment show: {e}")))?;
@@ -655,6 +668,7 @@ mod tests {
         let cli = Cli::try_parse_from([&["gage", "attachment", "add"], argv].concat()).unwrap();
         let Command::Attachment {
             command: AttachmentCommand::Add(args),
+            ..
         } = cli.command
         else {
             panic!("expected attachment add");

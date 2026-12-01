@@ -203,6 +203,16 @@ enum Command {
 
     /// Manage datasets
     Dataset {
+        /// Operate on datasets fetched from remote
+        #[arg(
+            short = 'R',
+            long,
+            value_name = "NAME",
+            long_help = format!("Operate on datasets fetched from remote\n\n{STORED_REMOTE_HELP}"),
+            global = true
+        )]
+        stored_remote: Option<String>,
+
         #[command(subcommand)]
         command: cmd_dataset::DatasetCommand,
     },
@@ -212,6 +222,16 @@ enum Command {
     /// A share is a set of published sessions to push to others,
     /// with the filters every member was published with.
     Share {
+        /// Operate on shares fetched from remote
+        #[arg(
+            short = 'R',
+            long,
+            value_name = "NAME",
+            long_help = format!("Operate on shares fetched from remote\n\n{STORED_REMOTE_HELP}"),
+            global = true
+        )]
+        stored_remote: Option<String>,
+
         #[command(subcommand)]
         command: cmd_share::ShareCommand,
     },
@@ -223,18 +243,48 @@ enum Command {
     /// may be named, and it may target a session. Datasets hold
     /// attachments the way they hold sessions.
     Attachment {
+        /// Operate on attachments fetched from remote
+        #[arg(
+            short = 'R',
+            long,
+            value_name = "NAME",
+            long_help = format!("Operate on attachments fetched from remote\n\n{STORED_REMOTE_HELP}"),
+            global = true
+        )]
+        stored_remote: Option<String>,
+
         #[command(subcommand)]
         command: cmd_attachment::AttachmentCommand,
     },
 
     /// Manage issues
     Issue {
+        /// Operate on issues fetched from remote
+        #[arg(
+            short = 'R',
+            long,
+            value_name = "NAME",
+            long_help = format!("Operate on issues fetched from remote\n\n{STORED_REMOTE_HELP}"),
+            global = true
+        )]
+        stored_remote: Option<String>,
+
         #[command(subcommand)]
         command: cmd_issue::IssueCommand,
     },
 
     /// Manage notes
     Note {
+        /// Operate on notes fetched from remote
+        #[arg(
+            short = 'R',
+            long,
+            value_name = "NAME",
+            long_help = format!("Operate on notes fetched from remote\n\n{STORED_REMOTE_HELP}"),
+            global = true
+        )]
+        stored_remote: Option<String>,
+
         #[command(subcommand)]
         command: cmd_note::NoteCommand,
     },
@@ -244,6 +294,16 @@ enum Command {
     /// A tag is a name for an object of any type. Any argument that
     /// takes an object ID accepts a tag name in its place.
     Tag {
+        /// Operate on tags fetched from remote
+        #[arg(
+            short = 'R',
+            long,
+            value_name = "NAME",
+            long_help = format!("Operate on tags fetched from remote\n\n{STORED_REMOTE_HELP}"),
+            global = true
+        )]
+        stored_remote: Option<String>,
+
         #[command(subcommand)]
         command: cmd_tag::TagCommand,
     },
@@ -427,18 +487,30 @@ async fn main() -> ExitCode {
             Command::Init(args) => cmd_init::run(args),
             Command::Scanner { command } => cmd_scanner::run(command),
             Command::Status(args) => cmd_status::run(args).await,
-            Command::Note { command } => match command {
-                cmd_note::NoteCommand::List(args) => cmd_note::list(args).await,
-                cmd_note::NoteCommand::Add(args) => cmd_note::add(args),
-                cmd_note::NoteCommand::Show(args) => cmd_note::show(args).await,
-                cmd_note::NoteCommand::Edit(args) => cmd_note::edit(args),
-                cmd_note::NoteCommand::Delete(args) => cmd_note::delete(args),
+            Command::Note {
+                stored_remote,
+                command,
+            } => match source::stored_remote_for_read(stored_remote, command.writes()) {
+                Err(e) => Err(e),
+                Ok(remote) => match command {
+                    cmd_note::NoteCommand::List(args) => cmd_note::list(remote, args).await,
+                    cmd_note::NoteCommand::Add(args) => cmd_note::add(args),
+                    cmd_note::NoteCommand::Show(args) => cmd_note::show(remote, args).await,
+                    cmd_note::NoteCommand::Edit(args) => cmd_note::edit(args),
+                    cmd_note::NoteCommand::Delete(args) => cmd_note::delete(args),
+                },
             },
-            Command::Tag { command } => match command {
-                cmd_tag::TagCommand::Add(args) => cmd_tag::add(args),
-                cmd_tag::TagCommand::List(args) => cmd_tag::list(args),
-                cmd_tag::TagCommand::Rename(args) => cmd_tag::rename(args),
-                cmd_tag::TagCommand::Delete(args) => cmd_tag::delete(args),
+            Command::Tag {
+                stored_remote,
+                command,
+            } => match source::stored_remote_for_read(stored_remote, command.writes()) {
+                Err(e) => Err(e),
+                Ok(remote) => match command {
+                    cmd_tag::TagCommand::Add(args) => cmd_tag::add(args),
+                    cmd_tag::TagCommand::List(args) => cmd_tag::list(remote, args),
+                    cmd_tag::TagCommand::Rename(args) => cmd_tag::rename(args),
+                    cmd_tag::TagCommand::Delete(args) => cmd_tag::delete(args),
+                },
             },
             Command::Remote { command } => match command {
                 cmd_remote::RemoteCommand::Add(args) => cmd_remote::add(args),
@@ -485,38 +557,70 @@ async fn main() -> ExitCode {
                 cmd_session::SessionCommand::Find(args) => cmd_session::find(args).await,
             },
             Command::Publish(args) => cmd_publish::run(args).await,
-            Command::Dataset { command } => match command {
-                cmd_dataset::DatasetCommand::Add(args) => cmd_dataset::add(args).await,
-                cmd_dataset::DatasetCommand::Refresh(args) => cmd_dataset::refresh(args),
-                cmd_dataset::DatasetCommand::List(args) => cmd_dataset::list(args).await,
-                cmd_dataset::DatasetCommand::Show(args) => cmd_dataset::show(args).await,
-                cmd_dataset::DatasetCommand::Delete(args) => cmd_dataset::delete(args),
-                cmd_dataset::DatasetCommand::Link(args) => cmd_dataset::link(args),
-                cmd_dataset::DatasetCommand::Unlink(args) => cmd_dataset::unlink(args),
+            Command::Dataset {
+                stored_remote,
+                command,
+            } => match source::stored_remote_for_read(stored_remote, command.writes()) {
+                Err(e) => Err(e),
+                Ok(remote) => match command {
+                    cmd_dataset::DatasetCommand::Add(args) => cmd_dataset::add(args).await,
+                    cmd_dataset::DatasetCommand::Refresh(args) => cmd_dataset::refresh(args),
+                    cmd_dataset::DatasetCommand::List(args) => {
+                        cmd_dataset::list(remote, args).await
+                    }
+                    cmd_dataset::DatasetCommand::Show(args) => {
+                        cmd_dataset::show(remote, args).await
+                    }
+                    cmd_dataset::DatasetCommand::Delete(args) => cmd_dataset::delete(args),
+                    cmd_dataset::DatasetCommand::Link(args) => cmd_dataset::link(args),
+                    cmd_dataset::DatasetCommand::Unlink(args) => cmd_dataset::unlink(args),
+                },
             },
-            Command::Share { command } => match command {
-                cmd_share::ShareCommand::Add(args) => cmd_share::add(args),
-                cmd_share::ShareCommand::List(args) => cmd_share::list(args).await,
-                cmd_share::ShareCommand::Show(args) => cmd_share::show(args),
-                cmd_share::ShareCommand::Edit(args) => cmd_share::edit(args),
-                cmd_share::ShareCommand::Delete(args) => cmd_share::delete(args),
-                cmd_share::ShareCommand::Link(args) => cmd_share::link(args),
-                cmd_share::ShareCommand::Unlink(args) => cmd_share::unlink(args),
+            Command::Share {
+                stored_remote,
+                command,
+            } => match source::stored_remote_for_read(stored_remote, command.writes()) {
+                Err(e) => Err(e),
+                Ok(remote) => match command {
+                    cmd_share::ShareCommand::Add(args) => cmd_share::add(args),
+                    cmd_share::ShareCommand::List(args) => cmd_share::list(remote, args).await,
+                    cmd_share::ShareCommand::Show(args) => cmd_share::show(remote, args),
+                    cmd_share::ShareCommand::Edit(args) => cmd_share::edit(args),
+                    cmd_share::ShareCommand::Delete(args) => cmd_share::delete(args),
+                    cmd_share::ShareCommand::Link(args) => cmd_share::link(args),
+                    cmd_share::ShareCommand::Unlink(args) => cmd_share::unlink(args),
+                },
             },
-            Command::Attachment { command } => match command {
-                cmd_attachment::AttachmentCommand::Add(args) => cmd_attachment::add(args).await,
-                cmd_attachment::AttachmentCommand::List(args) => cmd_attachment::list(args).await,
-                cmd_attachment::AttachmentCommand::Show(args) => cmd_attachment::show(args),
-                cmd_attachment::AttachmentCommand::Delete(args) => cmd_attachment::delete(args),
+            Command::Attachment {
+                stored_remote,
+                command,
+            } => match source::stored_remote_for_read(stored_remote, command.writes()) {
+                Err(e) => Err(e),
+                Ok(remote) => match command {
+                    cmd_attachment::AttachmentCommand::Add(args) => cmd_attachment::add(args).await,
+                    cmd_attachment::AttachmentCommand::List(args) => {
+                        cmd_attachment::list(remote, args).await
+                    }
+                    cmd_attachment::AttachmentCommand::Show(args) => {
+                        cmd_attachment::show(remote, args)
+                    }
+                    cmd_attachment::AttachmentCommand::Delete(args) => cmd_attachment::delete(args),
+                },
             },
-            Command::Issue { command } => match command {
-                cmd_issue::IssueCommand::List(args) => cmd_issue::list(args).await,
-                cmd_issue::IssueCommand::Show(args) => cmd_issue::show(args).await,
-                cmd_issue::IssueCommand::Add(args) => cmd_issue::add(args),
-                cmd_issue::IssueCommand::Delete(args) => cmd_issue::delete(args),
-                cmd_issue::IssueCommand::Close(args) => cmd_issue::close(args),
-                cmd_issue::IssueCommand::Open(args) => cmd_issue::open(args),
-                cmd_issue::IssueCommand::Comment(args) => cmd_issue::comment(args),
+            Command::Issue {
+                stored_remote,
+                command,
+            } => match source::stored_remote_for_read(stored_remote, command.writes()) {
+                Err(e) => Err(e),
+                Ok(remote) => match command {
+                    cmd_issue::IssueCommand::List(args) => cmd_issue::list(remote, args).await,
+                    cmd_issue::IssueCommand::Show(args) => cmd_issue::show(remote, args).await,
+                    cmd_issue::IssueCommand::Add(args) => cmd_issue::add(args),
+                    cmd_issue::IssueCommand::Delete(args) => cmd_issue::delete(args),
+                    cmd_issue::IssueCommand::Close(args) => cmd_issue::close(args),
+                    cmd_issue::IssueCommand::Open(args) => cmd_issue::open(args),
+                    cmd_issue::IssueCommand::Comment(args) => cmd_issue::comment(args),
+                },
             },
             Command::Scan(args) => cmd_scan::main(args).await,
             Command::Resolve(args) => cmd_resolve::run(args),

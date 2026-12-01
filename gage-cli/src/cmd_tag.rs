@@ -21,6 +21,7 @@ use tabled::{
 use crate::dialog::{self, DialogError};
 use crate::error::CliError;
 use crate::human::{count, format_elapsed_ms};
+use crate::source;
 use crate::style;
 
 /// Long help shared by every option that names a new tag
@@ -167,8 +168,21 @@ fn type_name(object_type: &str) -> &str {
     object_type.strip_prefix("gage::").unwrap_or(object_type)
 }
 
-pub fn list(args: TagListArgs) -> Result<(), CliError> {
-    let store = open_store("gage tag list")?;
+impl TagCommand {
+    /// The command's name when it writes the store, which
+    /// `--stored-remote` does not apply to
+    pub fn writes(&self) -> Option<&'static str> {
+        match self {
+            TagCommand::List(_) => None,
+            TagCommand::Add(_) => Some("gage tag add"),
+            TagCommand::Rename(_) => Some("gage tag rename"),
+            TagCommand::Delete(_) => Some("gage tag delete"),
+        }
+    }
+}
+
+pub fn list(stored_remote: Option<String>, args: TagListArgs) -> Result<(), CliError> {
+    let store = source::open_stored(stored_remote.as_deref()).context("gage tag list")?;
     let tags = TagStore::from(&store).records().context("gage tag list")?;
     let tags: Vec<_> = tags
         .into_iter()

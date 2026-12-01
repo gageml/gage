@@ -36,6 +36,7 @@ use crate::error::CliError;
 use crate::filter_prompt::prompt_filter_multiselect;
 use crate::human::{count, format_elapsed_ms};
 use crate::session_filter::{SessionLine, preview_sessions};
+use crate::source;
 use crate::style::{self, IdKind, styled_id};
 use crate::text_arg::text_value;
 
@@ -406,8 +407,23 @@ fn resolve_sessions(
     Ok(records)
 }
 
-pub async fn list(args: ShareListArgs) -> Result<(), CliError> {
-    let store = open_store("gage share list")?;
+impl ShareCommand {
+    /// The command's name when it writes the store, which
+    /// `--stored-remote` does not apply to
+    pub fn writes(&self) -> Option<&'static str> {
+        match self {
+            ShareCommand::List(_) | ShareCommand::Show(_) => None,
+            ShareCommand::Add(_) => Some("gage share add"),
+            ShareCommand::Edit(_) => Some("gage share edit"),
+            ShareCommand::Delete(_) => Some("gage share delete"),
+            ShareCommand::Link(_) => Some("gage share link"),
+            ShareCommand::Unlink(_) => Some("gage share unlink"),
+        }
+    }
+}
+
+pub async fn list(stored_remote: Option<String>, args: ShareListArgs) -> Result<(), CliError> {
+    let store = source::open_stored(stored_remote.as_deref()).context("gage share list")?;
     let ctx = ContextBuilder::new(Some(Arc::new(Mutex::new(store))))
         .build()
         .await;
@@ -478,8 +494,8 @@ pub async fn list(args: ShareListArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-pub fn show(args: ShareShowArgs) -> Result<(), CliError> {
-    let store = open_store("gage share show")?;
+pub fn show(stored_remote: Option<String>, args: ShareShowArgs) -> Result<(), CliError> {
+    let store = source::open_stored(stored_remote.as_deref()).context("gage share show")?;
     let shares = ShareStore::from(&store);
     let record = shares
         .get(&args.share)
@@ -752,7 +768,7 @@ mod tests {
 
     fn share_command(argv: &[&str]) -> ShareCommand {
         let cli = Cli::try_parse_from([&["gage", "share"], argv].concat()).unwrap();
-        let Command::Share { command } = cli.command else {
+        let Command::Share { command, .. } = cli.command else {
             panic!("not a share command");
         };
         command
