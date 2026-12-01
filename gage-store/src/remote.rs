@@ -1303,12 +1303,12 @@ mod tests {
         let err = remotes.set_push("site", &work).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "remote site is a mirror remote, which records no push default"
+            "cannot set objects to push for site because its role is 'mirror'"
         );
         let err = remotes.set_fetch("site", &work).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "remote site is a mirror remote, which records no fetch default"
+            "cannot set objects to fetch for site because its role is 'mirror'"
         );
         // Clearing a default is not setting one
         remotes.set_push("site", &[]).unwrap();
@@ -1322,8 +1322,8 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "remote up records a push default, which a backup remote does not have; \
-             clear it first: gage remote edit up --no-push"
+            "cannot set the role of up to 'backup' because it records objects to push - \
+             use 'gage remote edit up --no-push' first"
         );
         remotes.set_fetch("up", &work).unwrap();
         let err = remotes
@@ -1331,8 +1331,8 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "remote up records push and fetch defaults, which a mirror remote does not have; \
-             clear them first: gage remote edit up --no-push --no-fetch"
+            "cannot set the role of up to 'mirror' because it records objects to push and fetch - \
+             use 'gage remote edit up --no-push --no-fetch' first"
         );
         assert_eq!(remotes.get("up").unwrap().role, None);
         // A remote with defaults still has its role cleared
@@ -1362,8 +1362,8 @@ mod tests {
         assert!(matches!(&err, StoreError::RemoteRole { name, .. } if name == "odd"));
         assert_eq!(
             err.to_string(),
-            "remote odd has the role \"archive\", which is not backup or mirror; set \
-             remote.odd.gage-role in the store's Git config to one of them, or unset it"
+            "cannot use odd because its role 'archive' is not 'backup' or 'mirror' - \
+             set remote.odd.gage-role in the store's Git config to one of them, or unset it"
         );
         assert!(remotes.get("odd").is_err());
     }

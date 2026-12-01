@@ -146,22 +146,16 @@ fn a_backup_remote_is_backed_up_to_and_refuses_the_other_transfers() {
         );
     }
 
-    for (args, reason) in [
-        (
-            &["merge", "offsite", "--all", "-y"][..],
-            "which is not merged from",
-        ),
-        (&["merge", "offsite", &id, "-y"], "which is not merged from"),
-        (
-            &["pull", "offsite", "--all", "-y"],
-            "which is not pulled from",
-        ),
-        (&["pull", "offsite", &id, "-y"], "which is not pulled from"),
+    for (args, action) in [
+        (&["merge", "offsite", "--all", "-y"][..], "merge from"),
+        (&["merge", "offsite", &id, "-y"], "merge from"),
+        (&["pull", "offsite", "--all", "-y"], "pull from"),
+        (&["pull", "offsite", &id, "-y"], "pull from"),
     ] {
         let out = refused(&home, args);
         let expected = format!(
-            "gage {}: offsite is a backup remote, {reason}; \
-             take back what it holds with gage restore offsite",
+            "gage {}: cannot {action} offsite because its role is 'backup' - \
+             use 'gage restore' instead",
             args[0]
         );
         assert!(out.contains(&expected), "gage {args:?}: {out}");
@@ -186,8 +180,8 @@ fn a_restore_into_an_empty_store_takes_everything_a_backup_remote_holds() {
     let out = refused(&fresh, &["restore", "-y"]);
     assert!(
         out.contains(
-            "gage restore: a backup remote is required; \
-             add one with gage remote add --backup"
+            "gage restore: cannot restore because the store has no backup remote - \
+             use 'gage remote add --backup' to add one"
         ),
         "{out}"
     );
@@ -210,8 +204,8 @@ fn a_restore_into_an_empty_store_takes_everything_a_backup_remote_holds() {
     let out = refused(&fresh, &["restore", "-y"]);
     assert!(
         out.contains(
-            "gage restore: store has 2 backup remotes; \
-             name one to restore from: offsite, spare"
+            "gage restore: cannot restore because the store has 2 backup remotes - \
+             name one of: offsite, spare"
         ),
         "{out}"
     );
@@ -228,28 +222,28 @@ fn a_restore_takes_a_backup_remote_and_nothing_else() {
 
     let out = refused(&home, &["restore", "site", "-y"]);
     assert!(
-        out.contains("gage restore: site is a mirror remote, which is not restored from"),
+        out.contains("gage restore: cannot restore from site because its role is 'mirror'"),
         "{out}"
     );
     let out = refused(&home, &["restore", "up", "-y"]);
     assert!(
-        out.contains("gage restore: remote up is not a backup remote"),
+        out.contains("gage restore: cannot restore from up because it has no role"),
         "{out}"
     );
     let out = refused(&home, &["restore", &other, "-y"]);
-    assert!(out.contains("is not a remote"), "{out}");
+    assert!(out.contains("because it is not a remote"), "{out}");
 
     let out = refused(&home, &["backup", "site", "--stored", "-y"]);
     assert!(
         out.contains(
-            "gage backup: site is a mirror remote, which is read only; \
-             back up to a remote added with gage remote add --backup"
+            "gage backup: cannot back up to site because its role is 'mirror' - \
+             use a remote added with 'gage remote add --backup' instead"
         ),
         "{out}"
     );
     let out = refused(&home, &["backup", "up", "--stored", "-y"]);
     assert!(
-        out.contains("gage backup: remote up is not a backup target"),
+        out.contains("gage backup: cannot back up to up because it has no role"),
         "{out}"
     );
 }
@@ -268,9 +262,8 @@ fn a_mirror_is_fetched_whole_merged_from_by_name_and_never_sent_to() {
     let out = refused(&home, &["fetch", "site", &ids[0], "-y"]);
     assert!(
         out.contains(
-            "gage fetch: site is a mirror remote, which is fetched whole; \
-             fetch it with gage fetch site and merge named objects with \
-             gage merge site <OBJECT>..."
+            "gage fetch: cannot fetch named objects from site because its role is 'mirror' - \
+             use 'gage fetch site' and 'gage merge site <OBJECT>...' instead"
         ),
         "{out}"
     );
@@ -306,8 +299,8 @@ fn a_mirror_is_fetched_whole_merged_from_by_name_and_never_sent_to() {
         let out = refused(&home, args);
         assert!(
             out.contains(
-                "gage merge: site is a mirror remote, which is merged from by named objects; \
-                 name objects to merge: gage merge site <OBJECT>..."
+                "gage merge: cannot merge from site without naming objects because its role is \
+                 'mirror' - use 'gage merge site <OBJECT>...' instead"
             ),
             "gage {args:?}: {out}"
         );
@@ -326,8 +319,8 @@ fn a_mirror_is_fetched_whole_merged_from_by_name_and_never_sent_to() {
     let out = refused(&home, &["push", "site", &ours, "-y"]);
     assert!(
         out.contains(
-            "gage push: site is a mirror remote, which is read only; \
-             push to a remote that has no role"
+            "gage push: cannot push to site because its role is 'mirror' - \
+             use a remote that has no role instead"
         ),
         "{out}"
     );
@@ -337,7 +330,10 @@ fn a_mirror_is_fetched_whole_merged_from_by_name_and_never_sent_to() {
     ] {
         let out = refused(&home, args);
         assert!(
-            out.contains("gage pull: site is a mirror remote, which is fetched whole"),
+            out.contains(
+                "gage pull: cannot pull from site because its role is 'mirror' - \
+                 use 'gage fetch' and 'gage merge' instead"
+            ),
             "gage {args:?}: {out}"
         );
     }
@@ -368,7 +364,7 @@ fn a_role_is_set_listed_and_kept_apart_from_default_objects() {
 
     let out = refused(&home, &["remote", "edit", "site", "--push", "work", "-y"]);
     assert!(
-        out.contains("remote site is a mirror remote, which records no push default"),
+        out.contains("cannot set objects to push for site because its role is 'mirror'"),
         "{out}"
     );
     let out = refused(
@@ -378,7 +374,7 @@ fn a_role_is_set_listed_and_kept_apart_from_default_objects() {
         ],
     );
     assert!(
-        out.contains("remote new is a backup remote, which records no fetch default"),
+        out.contains("cannot set objects to fetch for new because its role is 'backup'"),
         "{out}"
     );
     assert!(!ok(&home, &["remote", "list"]).contains(" new "));
@@ -387,8 +383,8 @@ fn a_role_is_set_listed_and_kept_apart_from_default_objects() {
     let out = refused(&home, &["remote", "edit", "up", "--role", "backup", "-y"]);
     assert!(
         out.contains(
-            "remote up records a push default, which a backup remote does not have; \
-             clear it first: gage remote edit up --no-push"
+            "cannot set the role of up to 'backup' because it records objects to push - \
+             use 'gage remote edit up --no-push' first"
         ),
         "{out}"
     );

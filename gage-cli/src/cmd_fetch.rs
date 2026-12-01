@@ -151,8 +151,8 @@ fn whole_mirror(remote: &str, named: &[String]) -> anyhow::Result<Objects> {
 fn require_remote(repository: &Repository) -> anyhow::Result<()> {
     if !repository.is_remote() {
         anyhow::bail!(
-            "{} is not a remote; fetch and merge a URL or path in one run with gage pull, \
-             or add it with gage remote add",
+            "cannot fetch from {} because it is not a remote - \
+             use 'gage pull' or 'gage remote add' instead",
             repository.name()
         );
     }
@@ -633,7 +633,10 @@ pub mod tests {
         let err = require_remote(&remotes.resolve("/srv/url.git").unwrap())
             .unwrap_err()
             .to_string();
-        assert!(err.contains("/srv/url.git is not a remote"), "{err}");
+        assert!(
+            err.contains("cannot fetch from /srv/url.git because it is not a remote"),
+            "{err}"
+        );
         assert!(err.contains("gage pull"), "{err}");
     }
 
@@ -734,8 +737,8 @@ pub mod tests {
         let err = whole_mirror("up", &[ids[0].clone()]).err().unwrap();
         assert_eq!(
             err.to_string(),
-            "up is a mirror remote, which is fetched whole; fetch it with gage fetch up \
-             and merge named objects with gage merge up <OBJECT>..."
+            "cannot fetch named objects from up because its role is 'mirror' - \
+             use 'gage fetch up' and 'gage merge up <OBJECT>...' instead"
         );
     }
 

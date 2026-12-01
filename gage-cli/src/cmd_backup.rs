@@ -197,7 +197,8 @@ fn targets(args: &[String], known: &[Remote]) -> Result<Vec<Repository>, CliErro
             .collect();
         if all.is_empty() {
             return Err(CliError::message(
-                "gage backup: a backup remote or URL is required; add one with gage remote add --backup",
+                "gage backup: cannot back up because the store has no backup remote - \
+                 use 'gage remote add --backup' to add one",
             ));
         }
         return Ok(all);
@@ -208,14 +209,14 @@ fn targets(args: &[String], known: &[Remote]) -> Result<Vec<Repository>, CliErro
             Some(Some(RemoteRole::Backup)) => Repository::from_remote(arg),
             Some(Some(RemoteRole::Mirror)) => {
                 return Err(CliError::message(format!(
-                    "gage backup: {arg} is a mirror remote, which is read only; \
-                     back up to a remote added with gage remote add --backup"
+                    "gage backup: cannot back up to {arg} because its role is 'mirror' - \
+                     use a remote added with 'gage remote add --backup' instead"
                 )));
             }
             Some(None) => {
                 return Err(CliError::message(format!(
-                    "gage backup: remote {arg} is not a backup target; \
-                     add one with gage remote add --backup"
+                    "gage backup: cannot back up to {arg} because it has no role - \
+                     use a remote added with 'gage remote add --backup' instead"
                 )));
             }
             None => Repository::from_url(arg).context("gage backup")?,
@@ -708,7 +709,10 @@ mod tests {
                 Repository::from_remote("offsite")
             ]
         );
-        assert!(message(targets(&[], &known[1..2])).contains("a backup remote or URL is required"));
+        assert!(
+            message(targets(&[], &known[1..2]))
+                .contains("cannot back up because the store has no backup remote")
+        );
 
         let url = "https://example.com/backup.git";
         assert_eq!(
@@ -723,16 +727,17 @@ mod tests {
         );
         assert_eq!(
             message(targets(&named(&["nas", "team"]), &known)),
-            "gage backup: remote team is not a backup target; \
-             add one with gage remote add --backup"
+            "gage backup: cannot back up to team because it has no role - \
+             use a remote added with 'gage remote add --backup' instead"
         );
         assert_eq!(
             message(targets(&named(&["site"]), &known)),
-            "gage backup: site is a mirror remote, which is read only; \
-             back up to a remote added with gage remote add --backup"
+            "gage backup: cannot back up to site because its role is 'mirror' - \
+             use a remote added with 'gage remote add --backup' instead"
         );
         assert!(
-            message(targets(&[], &known[3..])).contains("a backup remote or URL is required"),
+            message(targets(&[], &known[3..]))
+                .contains("cannot back up because the store has no backup remote"),
             "a mirror is not a backup remote"
         );
     }

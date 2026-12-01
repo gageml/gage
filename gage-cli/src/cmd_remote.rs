@@ -786,11 +786,11 @@ mod tests {
         let backup = remote(Some(RemoteRole::Backup), &[], &[]);
         assert_eq!(
             message(check_edit(&backup, None, Some(&work), None)),
-            "remote up is a backup remote, which records no push default"
+            "cannot set objects to push for up because its role is 'backup'"
         );
         assert_eq!(
             message(check_edit(&backup, None, None, Some(&work))),
-            "remote up is a backup remote, which records no fetch default"
+            "cannot set objects to fetch for up because its role is 'backup'"
         );
         check_edit(&backup, None, Some(&[]), Some(&[])).unwrap();
         check_edit(&backup, Some(None), Some(&work), None).unwrap();
@@ -804,8 +804,8 @@ mod tests {
                 None,
                 None
             )),
-            "remote up records push and fetch defaults, which a mirror remote does not have; \
-             clear them first: gage remote edit up --no-push --no-fetch"
+            "cannot set the role of up to 'mirror' because it records objects to push and fetch - \
+             use 'gage remote edit up --no-push --no-fetch' first"
         );
         assert_eq!(
             message(check_edit(
@@ -814,8 +814,8 @@ mod tests {
                 Some(&[]),
                 None
             )),
-            "remote up records a fetch default, which a backup remote does not have; \
-             clear it first: gage remote edit up --no-fetch"
+            "cannot set the role of up to 'backup' because it records objects to fetch - \
+             use 'gage remote edit up --no-fetch' first"
         );
         let role = Some(Some(RemoteRole::Backup));
         check_edit(&with_defaults, role, Some(&[]), Some(&[])).unwrap();
@@ -828,7 +828,7 @@ mod tests {
                 Some(&[]),
                 Some(&work)
             )),
-            "remote new is a mirror remote, which records no fetch default"
+            "cannot set objects to fetch for new because its role is 'mirror'"
         );
         check_role_and_defaults("new", None, Some(&work), Some(&work)).unwrap();
     }

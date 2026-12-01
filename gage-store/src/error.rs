@@ -302,8 +302,8 @@ impl fmt::Display for StoreError {
             ),
             StoreError::RemoteRole { name, role } => write!(
                 f,
-                "remote {name} has the role {role:?}, which is not backup or mirror; set \
-                 remote.{name}.gage-role in the store's Git config to one of them, or unset it"
+                "cannot use {name} because its role '{role}' is not 'backup' or 'mirror' - \
+                 set remote.{name}.gage-role in the store's Git config to one of them, or unset it"
             ),
             StoreError::RemoteRoleDefaults {
                 name,
@@ -312,23 +312,14 @@ impl fmt::Display for StoreError {
                 fetch,
             } => {
                 let (what, clear) = match (push, fetch) {
-                    (true, true) => (
-                        "push and fetch defaults",
-                        "clear them first: gage remote edit {name} --no-push --no-fetch",
-                    ),
-                    (true, false) => (
-                        "a push default",
-                        "clear it first: gage remote edit {name} --no-push",
-                    ),
-                    (false, _) => (
-                        "a fetch default",
-                        "clear it first: gage remote edit {name} --no-fetch",
-                    ),
+                    (true, true) => ("objects to push and fetch", "--no-push --no-fetch"),
+                    (true, false) => ("objects to push", "--no-push"),
+                    (false, _) => ("objects to fetch", "--no-fetch"),
                 };
                 write!(
                     f,
-                    "remote {name} records {what}, which a {role} remote does not have; {}",
-                    clear.replace("{name}", name)
+                    "cannot set the role of {name} to '{role}' because it records {what} - \
+                     use 'gage remote edit {name} {clear}' first"
                 )
             }
             StoreError::RemoteDefaultRole {
@@ -337,7 +328,7 @@ impl fmt::Display for StoreError {
                 direction,
             } => write!(
                 f,
-                "remote {name} is a {role} remote, which records no {direction} default"
+                "cannot set objects to {direction} for {name} because its role is '{role}'"
             ),
             StoreError::ListPattern(what) => write!(f, "invalid pattern: {what}"),
             StoreError::PathNotFound(path) => write!(f, "no such path: {path}"),

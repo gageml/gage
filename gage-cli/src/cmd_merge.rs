@@ -140,8 +140,8 @@ pub fn main(args: MergeArgs) -> Result<(), CliError> {
 fn named_of_mirror(remote: &str, named: Vec<String>) -> anyhow::Result<Objects> {
     if named.is_empty() {
         anyhow::bail!(
-            "{remote} is a mirror remote, which is merged from by named objects; \
-             name objects to merge: gage merge {remote} <OBJECT>..."
+            "cannot merge from {remote} without naming objects because its role is 'mirror' - \
+             use 'gage merge {remote} <OBJECT>...' instead"
         );
     }
     Ok(Objects::Named(named))
@@ -154,7 +154,7 @@ fn fetched_refs(store: &Store, source: &FetchSource) -> anyhow::Result<BTreeMap<
     let repository: &Repository = source.repository();
     if !repository.is_remote() {
         anyhow::bail!(
-            "{} is not a remote; fetch and merge a URL or path in one run with gage pull",
+            "cannot merge from {} because it is not a remote - use 'gage pull' instead",
             repository.name()
         );
     }
@@ -431,7 +431,10 @@ mod tests {
 
         let err = fetched_refs(&store, &source).unwrap_err().to_string();
 
-        assert!(err.contains("/srv/url.git is not a remote"), "{err}");
+        assert!(
+            err.contains("cannot merge from /srv/url.git because it is not a remote"),
+            "{err}"
+        );
         assert!(err.contains("gage pull"), "{err}");
     }
 
@@ -493,8 +496,8 @@ mod tests {
         let err = named_of_mirror("up", Vec::new()).err().unwrap();
         assert_eq!(
             err.to_string(),
-            "up is a mirror remote, which is merged from by named objects; \
-             name objects to merge: gage merge up <OBJECT>..."
+            "cannot merge from up without naming objects because its role is 'mirror' - \
+             use 'gage merge up <OBJECT>...' instead"
         );
     }
 

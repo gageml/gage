@@ -97,10 +97,13 @@ fn backup_remote(named: Option<&str>, known: &[Remote]) -> anyhow::Result<String
         return match backups.as_slice() {
             [one] => Ok(one.to_string()),
             [] => {
-                anyhow::bail!("a backup remote is required; add one with gage remote add --backup")
+                anyhow::bail!(
+                    "cannot restore because the store has no backup remote - \
+                     use 'gage remote add --backup' to add one"
+                )
             }
             several => anyhow::bail!(
-                "store has {} backup remotes; name one to restore from: {}",
+                "cannot restore because the store has {} backup remotes - name one of: {}",
                 several.len(),
                 several.join(", ")
             ),
@@ -109,16 +112,15 @@ fn backup_remote(named: Option<&str>, known: &[Remote]) -> anyhow::Result<String
     match known.iter().find(|r| r.name == name).map(|r| r.role) {
         Some(Some(RemoteRole::Backup)) => Ok(name.to_string()),
         Some(Some(RemoteRole::Mirror)) => anyhow::bail!(
-            "{name} is a mirror remote, which is not restored from; fetch it with \
-             gage fetch {name} and merge named objects with gage merge {name} <OBJECT>..."
+            "cannot restore from {name} because its role is 'mirror' - \
+             use 'gage fetch' and 'gage merge' instead"
         ),
         Some(None) => anyhow::bail!(
-            "remote {name} is not a backup remote; pull from it with gage pull {name}, \
-             or give it the role with gage remote edit {name} --role backup"
+            "cannot restore from {name} because it has no role - \
+             use 'gage pull' or 'gage remote edit {name} --role backup' instead"
         ),
         None => anyhow::bail!(
-            "{name} is not a remote; restore takes a backup remote, and a URL or path \
-             is fetched and merged with gage pull"
+            "cannot restore from {name} because it is not a remote - use 'gage pull' instead"
         ),
     }
 }
@@ -157,11 +159,12 @@ mod tests {
         assert_eq!(backup_remote(Some("offsite"), &known).unwrap(), "offsite");
         assert_eq!(
             message(None, &known[1..3]),
-            "a backup remote is required; add one with gage remote add --backup"
+            "cannot restore because the store has no backup remote - \
+             use 'gage remote add --backup' to add one"
         );
         assert_eq!(
             message(None, &known),
-            "store has 2 backup remotes; name one to restore from: nas, offsite"
+            "cannot restore because the store has 2 backup remotes - name one of: nas, offsite"
         );
     }
 
@@ -176,18 +179,17 @@ mod tests {
 
         assert_eq!(
             message("site"),
-            "site is a mirror remote, which is not restored from; fetch it with \
-             gage fetch site and merge named objects with gage merge site <OBJECT>..."
+            "cannot restore from site because its role is 'mirror' - \
+             use 'gage fetch' and 'gage merge' instead"
         );
         assert_eq!(
             message("up"),
-            "remote up is not a backup remote; pull from it with gage pull up, \
-             or give it the role with gage remote edit up --role backup"
+            "cannot restore from up because it has no role - \
+             use 'gage pull' or 'gage remote edit up --role backup' instead"
         );
         assert_eq!(
             message("/srv/nas.git"),
-            "/srv/nas.git is not a remote; restore takes a backup remote, and a URL or path \
-             is fetched and merged with gage pull"
+            "cannot restore from /srv/nas.git because it is not a remote - use 'gage pull' instead"
         );
     }
 

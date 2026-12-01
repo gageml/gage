@@ -38,38 +38,25 @@ pub fn served_role(
 /// Why `transfer` does not serve remote `name` of `role`, or `None`
 /// when it does.
 fn refusal(name: &str, role: RemoteRole, transfer: Transfer) -> Option<String> {
-    let reason = match (role, transfer) {
+    let (action, instead) = match (role, transfer) {
         (RemoteRole::Mirror, Transfer::Fetch | Transfer::Merge) => return None,
-        (RemoteRole::Backup, Transfer::Push) => {
-            return Some(format!(
-                "cannot push to {name} because its role is '{role}' - use 'gage backup' instead"
-            ));
-        }
-        (RemoteRole::Backup, Transfer::Fetch) => {
-            return Some(format!(
-                "cannot fetch from {name} because its role is '{role}' - use 'gage restore' instead"
-            ));
-        }
-        (RemoteRole::Backup, Transfer::Merge) => {
-            format!("which is not merged from; take back what it holds with gage restore {name}")
-        }
-        (RemoteRole::Backup, Transfer::Pull) => {
-            format!("which is not pulled from; take back what it holds with gage restore {name}")
-        }
-        (RemoteRole::Mirror, Transfer::Push) => {
-            "which is read only; push to a remote that has no role".to_string()
-        }
-        (RemoteRole::Mirror, Transfer::Pull) => return Some(mirror_is_fetched_whole(name)),
+        (RemoteRole::Backup, Transfer::Push) => ("push to", "'gage backup'"),
+        (RemoteRole::Backup, Transfer::Fetch) => ("fetch from", "'gage restore'"),
+        (RemoteRole::Backup, Transfer::Merge) => ("merge from", "'gage restore'"),
+        (RemoteRole::Backup, Transfer::Pull) => ("pull from", "'gage restore'"),
+        (RemoteRole::Mirror, Transfer::Push) => ("push to", "a remote that has no role"),
+        (RemoteRole::Mirror, Transfer::Pull) => ("pull from", "'gage fetch' and 'gage merge'"),
     };
-    Some(format!("{name} is a {role} remote, {reason}"))
+    Some(format!(
+        "cannot {action} {name} because its role is '{role}' - use {instead} instead"
+    ))
 }
 
-/// The refusal of a pull of mirror `name`, and of a fetch of it that
-/// names objects.
+/// The refusal of a fetch of mirror `name` that names objects.
 pub fn mirror_is_fetched_whole(name: &str) -> String {
     format!(
-        "{name} is a mirror remote, which is fetched whole; fetch it with gage fetch {name} \
-         and merge named objects with gage merge {name} <OBJECT>..."
+        "cannot fetch named objects from {name} because its role is 'mirror' - \
+         use 'gage fetch {name}' and 'gage merge {name} <OBJECT>...' instead"
     )
 }
 
@@ -119,22 +106,21 @@ mod tests {
         );
         assert_eq!(
             refused("offsite", Transfer::Merge),
-            "offsite is a backup remote, which is not merged from; \
-             take back what it holds with gage restore offsite"
+            "cannot merge from offsite because its role is 'backup' - use 'gage restore' instead"
         );
         assert_eq!(
             refused("offsite", Transfer::Pull),
-            "offsite is a backup remote, which is not pulled from; \
-             take back what it holds with gage restore offsite"
+            "cannot pull from offsite because its role is 'backup' - use 'gage restore' instead"
         );
         assert_eq!(
             refused("site", Transfer::Push),
-            "site is a mirror remote, which is read only; push to a remote that has no role"
+            "cannot push to site because its role is 'mirror' - \
+             use a remote that has no role instead"
         );
         assert_eq!(
             refused("site", Transfer::Pull),
-            "site is a mirror remote, which is fetched whole; fetch it with gage fetch site \
-             and merge named objects with gage merge site <OBJECT>..."
+            "cannot pull from site because its role is 'mirror' - \
+             use 'gage fetch' and 'gage merge' instead"
         );
     }
 
