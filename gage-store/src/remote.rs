@@ -5,13 +5,18 @@
 //! fetch refspec `+refs/gage/1/*:refs/remotes/<name>/gage/1/*`, so a
 //! `git fetch <name>` tracks the remote's Gage refs and nothing else,
 //! and turns tag auto-following off, since Gage tags are not under
-//! `refs/tags/`. A backup target carries `gage-backup = true`, which
-//! the store's `pre-push` hook reads and which `backup` requires.
+//! `refs/tags/`. A remote has at most one role. A backup remote
+//! carries `gage-backup = true`, which the store's `pre-push` hook
+//! reads and which `backup` requires. A mirror carries
+//! `gage-mirror = true`. A build that predates the mirror role reads a
+//! backup remote as it always did and ignores the mirror key.
 //! `gage-push` and `gage-fetch` each hold the objects a push or a
 //! fetch of the remote takes when none is named, one value per object.
 //! They parallel git's `remote.<name>.push` and `remote.<name>.fetch`
 //! and name objects where git's name refs: the refs an object stands
 //! for are its link closure, which changes as the object is edited.
+//! A remote with a role records neither: a backup remote is sent the
+//! whole store and a mirror is fetched whole.
 //! `delete` removes the stanza and the remote-tracking refs with it.
 //!
 //! A fetch does not need a remote. A bare Git URL or path is fetched
@@ -22,6 +27,7 @@
 //! a fetch's refs land under.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path;
 use std::process::{Command, ExitStatus, Stdio};
 
@@ -50,13 +56,50 @@ impl<'a> From<&'a Store> for RemoteStore<'a> {
 pub struct Remote {
     pub name: String,
     pub url: String,
-    /// True when the remote may receive the whole store (`gage-backup`)
-    pub backup: bool,
+    /// What the remote is used for, when it is set apart for one use
+    pub role: Option<RemoteRole>,
     /// The objects a push takes when none is named (`gage-push`), each
     /// as it was given: a tag, an id, or an id prefix
     pub push: Vec<String>,
     /// The objects a fetch takes when none is named (`gage-fetch`)
     pub fetch: Vec<String>,
+}
+
+/// The one use a remote is set apart for. A remote with no role is
+/// pushed to, fetched from, and pulled from by named objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteRole {
+    /// A repository this store sends its whole store to
+    Backup,
+    /// This store's read-only copy of another site's store, fetched
+    /// whole and never sent to
+    Mirror,
+}
+
+impl RemoteRole {
+    pub const ALL: [RemoteRole; 2] = [RemoteRole::Backup, RemoteRole::Mirror];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RemoteRole::Backup => "backup",
+            RemoteRole::Mirror => "mirror",
+        }
+    }
+
+    /// The config key under `remote.<name>.` that records the role.
+    /// The backup key is the one the store's `pre-push` hook reads.
+    fn key(self) -> &'static str {
+        match self {
+            RemoteRole::Backup => BACKUP_KEY,
+            RemoteRole::Mirror => MIRROR_KEY,
+        }
+    }
+}
+
+impl fmt::Display for RemoteRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// The refs one push changes on the remote, by what happens to each:
@@ -145,6 +188,8 @@ pub struct RemoteDiff {
     pub withheld: usize,
 }
 
+const BACKUP_KEY: &str = "gage-backup";
+const MIRROR_KEY: &str = "gage-mirror";
 const PUSH_KEY: &str = "gage-push";
 const FETCH_KEY: &str = "gage-fetch";
 
@@ -300,12 +345,16 @@ impl FetchSource {
 }
 
 impl RemoteStore<'_> {
-    /// Add the remote `name` at `url`, as a backup target when `backup`.
-    /// A path is recorded absolute, so it names the same directory on
-    /// every later use. A name git's remote rules reject is
-    /// [`StoreError::RemoteName`]; a name in use is
-    /// [`StoreError::RemoteExists`].
-    pub fn add(&self, name: &str, url: &str, backup: bool) -> Result<Remote, StoreError> {
+    /// Add the remote `name` at `url` with `role`. A path is recorded
+    /// absolute, so it names the same directory on every later use. A
+    /// name git's remote rules reject is [`StoreError::RemoteName`]; a
+    /// name in use is [`StoreError::RemoteExists`].
+    pub fn add(
+        &self,
+        name: &str,
+        url: &str,
+        role: Option<RemoteRole>,
+    ) -> Result<Remote, StoreError> {
         self.validate_name(name)?;
         if self.list()?.iter().any(|r| r.name == name) {
             return Err(StoreError::RemoteExists(name.to_string()));
@@ -328,16 +377,16 @@ impl RemoteStore<'_> {
             path,
             ["config", &format!("remote.{name}.tagOpt"), "--no-tags"],
         ))?;
-        if backup {
+        if let Some(role) = role {
             run(git_in(
                 path,
-                ["config", &format!("remote.{name}.gage-backup"), "true"],
+                ["config", &format!("remote.{name}.{}", role.key()), "true"],
             ))?;
         }
         Ok(Remote {
             name: name.to_string(),
             url: url.to_string(),
-            backup,
+            role,
             push: Vec::new(),
             fetch: Vec::new(),
         })
@@ -348,7 +397,8 @@ impl RemoteStore<'_> {
     /// object is recorded as given and resolved by the push that uses
     /// it. A name no remote has is [`StoreError::RemoteNotFound`]; an
     /// object that is empty or holds whitespace is
-    /// [`StoreError::RemoteObject`].
+    /// [`StoreError::RemoteObject`]; a default for a remote with a role
+    /// is [`StoreError::RemoteDefaultRole`].
     pub fn set_push(&self, name: &str, objects: &[String]) -> Result<(), StoreError> {
         self.set_objects(name, PUSH_KEY, objects)
     }
@@ -360,16 +410,20 @@ impl RemoteStore<'_> {
     }
 
     fn set_objects(&self, name: &str, key: &str, objects: &[String]) -> Result<(), StoreError> {
-        self.get(name)?;
+        let remote = self.get(name)?;
         validate_objects(objects)?;
+        if let Some(role) = remote.role
+            && !objects.is_empty()
+        {
+            return Err(StoreError::RemoteDefaultRole {
+                name: name.to_string(),
+                role,
+                direction: if key == PUSH_KEY { "push" } else { "fetch" },
+            });
+        }
         let path = self.store.path();
         let key = format!("remote.{name}.{key}");
-        match run(git_in(path, ["config", "--unset-all", &key])) {
-            Ok(_) => {}
-            // Exit 5 is "no such key": the remote had no default
-            Err(StoreError::Git { status, .. }) if status.code() == Some(5) => {}
-            Err(e) => return Err(e),
-        }
+        self.unset(&key)?;
         for object in objects {
             run(git_in(path, ["config", "--add", &key, object]))?;
         }
@@ -394,19 +448,45 @@ impl RemoteStore<'_> {
         Ok(url)
     }
 
-    /// Mark remote `name` as a backup target or clear the mark. A name
-    /// no remote has is [`StoreError::RemoteNotFound`].
-    pub fn set_backup(&self, name: &str, backup: bool) -> Result<(), StoreError> {
-        self.get(name)?;
-        let path = self.store.path();
-        let key = format!("remote.{name}.gage-backup");
-        if backup {
-            run(git_in(path, ["config", "--replace-all", &key, "true"]))?;
-            return Ok(());
+    /// Give remote `name` the role `role`, in place of any role it
+    /// has, or clear its role with `None`. A name no remote has is
+    /// [`StoreError::RemoteNotFound`]; a role for a remote that records
+    /// a push or fetch default is [`StoreError::RemoteRoleDefaults`].
+    pub fn set_role(&self, name: &str, role: Option<RemoteRole>) -> Result<(), StoreError> {
+        let remote = self.get(name)?;
+        if let Some(role) = role
+            && !(remote.push.is_empty() && remote.fetch.is_empty())
+        {
+            return Err(StoreError::RemoteRoleDefaults {
+                name: name.to_string(),
+                role,
+                push: !remote.push.is_empty(),
+                fetch: !remote.fetch.is_empty(),
+            });
         }
-        match run(git_in(path, ["config", "--unset-all", &key])) {
+        // The other role's key goes first, so no failure between the
+        // two writes leaves the remote with both roles
+        for other in RemoteRole::ALL {
+            if Some(other) != role {
+                self.unset(&format!("remote.{name}.{}", other.key()))?;
+            }
+        }
+        if let Some(role) = role {
+            let key = format!("remote.{name}.{}", role.key());
+            run(git_in(
+                self.store.path(),
+                ["config", "--replace-all", &key, "true"],
+            ))?;
+        }
+        Ok(())
+    }
+
+    /// Remove every value of config `key`. A key with no value is left
+    /// as it is.
+    fn unset(&self, key: &str) -> Result<(), StoreError> {
+        match run(git_in(self.store.path(), ["config", "--unset-all", key])) {
             Ok(_) => Ok(()),
-            // Exit 5 is "no such key": the remote was not a backup target
+            // Exit 5 is "no such key"
             Err(StoreError::Git { status, .. }) if status.code() == Some(5) => Ok(()),
             Err(e) => Err(e),
         }
@@ -502,14 +582,15 @@ impl RemoteStore<'_> {
             .ok_or_else(|| StoreError::RemoteNotFound(name.to_string()))
     }
 
-    /// Every remote in name order.
+    /// Every remote in name order. A remote whose config records both
+    /// roles is [`StoreError::RemoteRoles`].
     pub fn list(&self) -> Result<Vec<Remote>, StoreError> {
         let output = match run(git_in(
             self.store.path(),
             [
                 "config",
                 "--get-regexp",
-                r"^remote\..+\.(url|gage-backup|gage-push|gage-fetch)$",
+                r"^remote\..+\.(url|gage-backup|gage-mirror|gage-push|gage-fetch)$",
             ],
         )) {
             Ok(output) => output,
@@ -517,7 +598,16 @@ impl RemoteStore<'_> {
             Err(StoreError::Git { status, .. }) if status.code() == Some(1) => String::new(),
             Err(e) => return Err(e),
         };
-        Ok(parse_remote_config(&output))
+        parse_remote_config(&output)
+    }
+
+    /// The role of `repository`: that of the configured remote it
+    /// names, and none for a URL or path.
+    pub fn role(&self, repository: &Repository) -> Result<Option<RemoteRole>, StoreError> {
+        if !repository.is_remote() {
+            return Ok(None);
+        }
+        Ok(self.get(repository.name())?.role)
     }
 
     /// `arg` as the configured remote of that name when one exists,
@@ -917,11 +1007,15 @@ fn capture_transport(mut cmd: Command) -> Result<(ExitStatus, String), StoreErro
 }
 
 /// Parse `git config --get-regexp` lines of the form
-/// `remote.<name>.url <url>`, `remote.<name>.gage-backup <bool>`, and
+/// `remote.<name>.url <url>`, `remote.<name>.gage-backup <bool>`,
+/// `remote.<name>.gage-mirror <bool>`, and
 /// `remote.<name>.gage-push <object>` into remotes, in name order. A
 /// remote name may hold dots, so the key is split at its last dot. A
-/// default object key has one line per object, in the order set.
-fn parse_remote_config(output: &str) -> Vec<Remote> {
+/// default object key has one line per object, in the order set. A
+/// role key counts when its value is `true`, which is what the
+/// `pre-push` hook accepts; a remote with both role keys set is
+/// [`StoreError::RemoteRoles`].
+fn parse_remote_config(output: &str) -> Result<Vec<Remote>, StoreError> {
     let mut remotes: BTreeMap<String, Remote> = BTreeMap::new();
     for line in output.lines() {
         let Some((key, value)) = line.split_once(' ') else {
@@ -936,19 +1030,36 @@ fn parse_remote_config(output: &str) -> Vec<Remote> {
         let remote = remotes.entry(name.to_string()).or_insert_with(|| Remote {
             name: name.to_string(),
             url: String::new(),
-            backup: false,
+            role: None,
             push: Vec::new(),
             fetch: Vec::new(),
         });
-        match field {
-            "url" => remote.url = value.to_string(),
-            "gage-backup" => remote.backup = value == "true",
-            PUSH_KEY => remote.push.push(value.to_string()),
-            FETCH_KEY => remote.fetch.push(value.to_string()),
-            _ => {}
+        let role = match field {
+            "url" => {
+                remote.url = value.to_string();
+                continue;
+            }
+            PUSH_KEY => {
+                remote.push.push(value.to_string());
+                continue;
+            }
+            FETCH_KEY => {
+                remote.fetch.push(value.to_string());
+                continue;
+            }
+            BACKUP_KEY => RemoteRole::Backup,
+            MIRROR_KEY => RemoteRole::Mirror,
+            _ => continue,
+        };
+        if value != "true" {
+            continue;
         }
+        if remote.role.is_some_and(|held| held != role) {
+            return Err(StoreError::RemoteRoles(name.to_string()));
+        }
+        remote.role = Some(role);
     }
-    remotes.into_values().collect()
+    Ok(remotes.into_values().collect())
 }
 
 #[cfg(test)]
@@ -981,22 +1092,24 @@ mod tests {
         let remotes = RemoteStore::from(&store);
         assert!(remotes.list().unwrap().is_empty());
 
-        remotes.add("share", "/srv/share.git", false).unwrap();
-        remotes.add("offsite", "git@host:x.git", true).unwrap();
+        remotes.add("share", "/srv/share.git", None).unwrap();
+        remotes
+            .add("offsite", "git@host:x.git", Some(RemoteRole::Backup))
+            .unwrap();
         assert_eq!(
             remotes.list().unwrap(),
             [
                 Remote {
                     name: "offsite".into(),
                     url: "git@host:x.git".into(),
-                    backup: true,
+                    role: Some(RemoteRole::Backup),
                     push: vec![],
                     fetch: vec![],
                 },
                 Remote {
                     name: "share".into(),
                     url: "/srv/share.git".into(),
-                    backup: false,
+                    role: None,
                     push: vec![],
                     fetch: vec![],
                 },
@@ -1024,7 +1137,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, _fsck) = open_store(dir.path());
         let remotes = RemoteStore::from(&store);
-        remotes.add("a.b", "/srv/share.git", false).unwrap();
+        remotes.add("a.b", "/srv/share.git", None).unwrap();
         let objects = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
 
         remotes
@@ -1065,14 +1178,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, _fsck) = open_store(dir.path());
         let remotes = RemoteStore::from(&store);
-        remotes.add("share", "/srv/share.git", false).unwrap();
+        remotes.add("share", "/srv/share.git", None).unwrap();
         assert!(matches!(
-            remotes.add("share", "/elsewhere.git", false),
+            remotes.add("share", "/elsewhere.git", None),
             Err(StoreError::RemoteExists(n)) if n == "share"
         ));
         for bad in ["", "-x", "a b", "a..b", "x/"] {
             assert!(
-                matches!(remotes.add(bad, "/x.git", false), Err(StoreError::RemoteName(n)) if n == bad),
+                matches!(remotes.add(bad, "/x.git", None), Err(StoreError::RemoteName(n)) if n == bad),
                 "{bad:?}"
             );
         }
@@ -1083,7 +1196,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, _fsck) = open_store(dir.path());
         let remotes = RemoteStore::from(&store);
-        remotes.add("share", "/srv/share.git", true).unwrap();
+        remotes
+            .add("share", "/srv/share.git", Some(RemoteRole::Backup))
+            .unwrap();
         // A tracking ref the remote left behind
         let tree = run(git_in(store.path(), ["mktree"])).unwrap();
         let commit = run(git_in(
@@ -1100,7 +1215,7 @@ mod tests {
 
         let deleted = remotes.delete("share").unwrap();
         assert_eq!(deleted.name, "share");
-        assert!(deleted.backup);
+        assert_eq!(deleted.role, Some(RemoteRole::Backup));
         assert!(remotes.list().unwrap().is_empty());
         assert!(store.rev_parse(&tracking).unwrap().is_none());
         assert!(matches!(
@@ -1121,36 +1236,169 @@ mod tests {
     }
 
     #[test]
-    fn set_url_and_set_backup_replace_what_the_remote_records() {
+    fn set_url_replaces_the_url_the_remote_records() {
         let dir = tempfile::tempdir().unwrap();
         let (store, _fsck) = open_store(dir.path());
         let remotes = RemoteStore::from(&store);
-        remotes.add("share", "/srv/share.git", false).unwrap();
+        remotes.add("share", "/srv/share.git", None).unwrap();
 
         assert_eq!(
             remotes.set_url("share", "git@host:x.git").unwrap(),
             "git@host:x.git"
         );
-        remotes.set_backup("share", true).unwrap();
-        let remote = remotes.get("share").unwrap();
-        assert_eq!(remote.url, "git@host:x.git");
-        assert!(remote.backup);
-
-        remotes.set_backup("share", false).unwrap();
-        // Clearing a mark the remote does not have is not an error
-        remotes.set_backup("share", false).unwrap();
-        assert!(!remotes.get("share").unwrap().backup);
-        let config = run(git_in(store.path(), ["config", "--list", "--local"])).unwrap();
-        assert!(!config.contains("remote.share.gage-backup"), "{config}");
-
+        assert_eq!(remotes.get("share").unwrap().url, "git@host:x.git");
         assert!(matches!(
             remotes.set_url("nope", "/x.git"),
             Err(StoreError::RemoteNotFound(n)) if n == "nope"
         ));
+    }
+
+    /// A role is one config key, a new role takes the place of the
+    /// one before it, and clearing leaves neither key.
+    #[test]
+    fn a_role_is_added_replaced_and_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _fsck) = open_store(dir.path());
+        let remotes = RemoteStore::from(&store);
+        let config = || run(git_in(store.path(), ["config", "--list", "--local"])).unwrap();
+        let role = |name: &str| remotes.get(name).unwrap().role;
+
+        let added = remotes
+            .add("site", "/srv/site.git", Some(RemoteRole::Mirror))
+            .unwrap();
+        assert_eq!(added.role, Some(RemoteRole::Mirror));
+        assert_eq!(role("site"), Some(RemoteRole::Mirror));
+        assert!(config().contains("remote.site.gage-mirror=true"));
+        assert!(!config().contains("remote.site.gage-backup"));
+
+        remotes.set_role("site", Some(RemoteRole::Backup)).unwrap();
+        assert_eq!(role("site"), Some(RemoteRole::Backup));
+        assert!(config().contains("remote.site.gage-backup=true"));
+        assert!(!config().contains("remote.site.gage-mirror"));
+
+        remotes.set_role("site", Some(RemoteRole::Mirror)).unwrap();
+        assert_eq!(role("site"), Some(RemoteRole::Mirror));
+        assert!(!config().contains("remote.site.gage-backup"));
+
+        remotes.set_role("site", None).unwrap();
+        // Clearing a role the remote does not have is not an error
+        remotes.set_role("site", None).unwrap();
+        assert_eq!(role("site"), None);
+        assert!(!config().contains("gage-backup"), "{}", config());
+        assert!(!config().contains("gage-mirror"), "{}", config());
+
         assert!(matches!(
-            remotes.set_backup("nope", true),
+            remotes.set_role("nope", Some(RemoteRole::Backup)),
             Err(StoreError::RemoteNotFound(n)) if n == "nope"
         ));
+    }
+
+    /// A URL has no role, and a remote has the one its config records.
+    #[test]
+    fn role_reads_a_remote_and_gives_a_url_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _fsck) = open_store(dir.path());
+        let remotes = RemoteStore::from(&store);
+        remotes
+            .add("offsite", "/srv/offsite.git", Some(RemoteRole::Backup))
+            .unwrap();
+        remotes.add("plain", "/srv/plain.git", None).unwrap();
+
+        let role = |arg: &str| remotes.role(&remotes.resolve(arg).unwrap()).unwrap();
+        assert_eq!(role("offsite"), Some(RemoteRole::Backup));
+        assert_eq!(role("plain"), None);
+        assert_eq!(role("/srv/offsite.git"), None);
+    }
+
+    /// A remote with a role records no default, and a remote that
+    /// records a default takes no role until the default is cleared.
+    #[test]
+    fn a_role_and_default_objects_exclude_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _fsck) = open_store(dir.path());
+        let remotes = RemoteStore::from(&store);
+        let work = ["work".to_string()];
+        remotes
+            .add("site", "/srv/site.git", Some(RemoteRole::Mirror))
+            .unwrap();
+
+        let err = remotes.set_push("site", &work).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "remote site is a mirror remote, which records no push default"
+        );
+        let err = remotes.set_fetch("site", &work).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "remote site is a mirror remote, which records no fetch default"
+        );
+        // Clearing a default is not setting one
+        remotes.set_push("site", &[]).unwrap();
+        let remote = remotes.get("site").unwrap();
+        assert!(remote.push.is_empty() && remote.fetch.is_empty());
+
+        remotes.add("up", "/srv/up.git", None).unwrap();
+        remotes.set_push("up", &work).unwrap();
+        let err = remotes
+            .set_role("up", Some(RemoteRole::Backup))
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "remote up records a push default, which a backup remote does not have; \
+             clear it first: gage remote edit up --no-push"
+        );
+        remotes.set_fetch("up", &work).unwrap();
+        let err = remotes
+            .set_role("up", Some(RemoteRole::Mirror))
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "remote up records push and fetch defaults, which a mirror remote does not have; \
+             clear them first: gage remote edit up --no-push --no-fetch"
+        );
+        assert_eq!(remotes.get("up").unwrap().role, None);
+        // A remote with defaults still has its role cleared
+        remotes.set_role("up", None).unwrap();
+
+        remotes.set_push("up", &[]).unwrap();
+        remotes.set_fetch("up", &[]).unwrap();
+        remotes.set_role("up", Some(RemoteRole::Backup)).unwrap();
+        assert_eq!(remotes.get("up").unwrap().role, Some(RemoteRole::Backup));
+    }
+
+    /// A config that records both roles for one remote is an error
+    /// that names the remote, for every read of the remotes.
+    #[test]
+    fn a_remote_with_both_roles_is_an_error_that_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _fsck) = open_store(dir.path());
+        let remotes = RemoteStore::from(&store);
+        remotes
+            .add("both", "/srv/both.git", Some(RemoteRole::Backup))
+            .unwrap();
+        run(git_in(
+            store.path(),
+            ["config", "remote.both.gage-mirror", "true"],
+        ))
+        .unwrap();
+
+        let err = remotes.list().unwrap_err();
+        assert!(matches!(&err, StoreError::RemoteRoles(n) if n == "both"));
+        assert_eq!(
+            err.to_string(),
+            "remote both records both the backup and the mirror role \
+             (remote.both.gage-backup and remote.both.gage-mirror in the store's Git config); \
+             unset one of them"
+        );
+        assert!(remotes.get("both").is_err());
+
+        // A role key that is not true is not a role
+        run(git_in(
+            store.path(),
+            ["config", "remote.both.gage-backup", "false"],
+        ))
+        .unwrap();
+        assert_eq!(remotes.get("both").unwrap().role, Some(RemoteRole::Mirror));
     }
 
     #[test]
@@ -1158,8 +1406,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, _fsck) = open_store(dir.path());
         let remotes = RemoteStore::from(&store);
-        remotes.add("old", "/srv/share.git", true).unwrap();
+        remotes.add("old", "/srv/share.git", None).unwrap();
         remotes.set_push("old", &["work".to_string()]).unwrap();
+        remotes
+            .add("kept", "/srv/kept.git", Some(RemoteRole::Mirror))
+            .unwrap();
+        assert_eq!(
+            remotes.rename("kept", "site").unwrap().role,
+            Some(RemoteRole::Mirror)
+        );
+        remotes.delete("site").unwrap();
         let old_ref = format!("{}object/x", tracking_prefix("old"));
         tracking_ref(&store, &old_ref);
 
@@ -1169,7 +1425,7 @@ mod tests {
             Remote {
                 name: "new".into(),
                 url: "/srv/share.git".into(),
-                backup: true,
+                role: None,
                 push: vec!["work".into()],
                 fetch: vec![],
             }
@@ -1207,7 +1463,9 @@ mod tests {
             ))
             .unwrap();
         };
-        remotes.add("github", "/srv/a.git", true).unwrap();
+        remotes
+            .add("github", "/srv/a.git", Some(RemoteRole::Backup))
+            .unwrap();
         set_refspec("github", "backup");
         let stale = format!("{}object/x", tracking_prefix("backup"));
         tracking_ref(&store, &stale);
@@ -1222,7 +1480,7 @@ mod tests {
         assert!(store.rev_parse(&stale).unwrap().is_none());
 
         // The prefix belongs to another remote: its refs are kept
-        remotes.add("other", "/srv/b.git", false).unwrap();
+        remotes.add("other", "/srv/b.git", None).unwrap();
         set_refspec("offsite", "other");
         let owned = format!("{}object/y", tracking_prefix("other"));
         tracking_ref(&store, &owned);
@@ -1235,8 +1493,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, _fsck) = open_store(dir.path());
         let remotes = RemoteStore::from(&store);
-        remotes.add("a", "/srv/a.git", false).unwrap();
-        remotes.add("b", "/srv/b.git", false).unwrap();
+        remotes.add("a", "/srv/a.git", None).unwrap();
+        remotes.add("b", "/srv/b.git", None).unwrap();
         assert!(matches!(
             remotes.rename("nope", "c"),
             Err(StoreError::RemoteNotFound(n)) if n == "nope"
@@ -1308,7 +1566,7 @@ mod tests {
         let (target, _fsck2) = open_store(&dir.path().join("target"));
         let remotes = RemoteStore::from(&source);
         remotes
-            .add("share", target.path().to_str().unwrap(), false)
+            .add("share", target.path().to_str().unwrap(), None)
             .unwrap();
         let id = NoteStore::from(&source)
             .create(NoteInput {
@@ -1586,7 +1844,11 @@ mod tests {
         let (target, _fsck2) = open_store(&dir.path().join("target"));
         let remotes = RemoteStore::from(&source);
         remotes
-            .add("offsite", target.path().to_str().unwrap(), true)
+            .add(
+                "offsite",
+                target.path().to_str().unwrap(),
+                Some(RemoteRole::Backup),
+            )
             .unwrap();
         let repository = remotes.resolve("offsite").unwrap();
         let (ref_name, _) = note_ref(&source, "v");
@@ -1736,7 +1998,7 @@ mod tests {
         );
 
         let added = remotes
-            .add("proj", relative.to_str().unwrap(), false)
+            .add("proj", relative.to_str().unwrap(), None)
             .unwrap();
         assert!(Path::new(&added.url).is_absolute());
         assert_eq!(canonical(&added.url), canonical(&target));
@@ -1778,25 +2040,47 @@ mod tests {
     fn parses_remote_config_with_dotted_names() {
         let output = "remote.a.b.url /x.git\nremote.a.b.gage-backup true\n\
                       remote.a.b.gage-push work\nremote.a.b.gage-push 7zzz\n\
-                      remote.c.url /y.git\nremote.c.gage-fetch theirs\n";
+                      remote.c.url /y.git\nremote.c.gage-fetch theirs\n\
+                      remote.d.url /z.git\nremote.d.gage-mirror true\n\
+                      remote.e.url /w.git\nremote.e.gage-backup false\n";
         assert_eq!(
-            parse_remote_config(output),
+            parse_remote_config(output).unwrap(),
             [
                 Remote {
                     name: "a.b".into(),
                     url: "/x.git".into(),
-                    backup: true,
+                    role: Some(RemoteRole::Backup),
                     push: vec!["work".into(), "7zzz".into()],
                     fetch: vec![],
                 },
                 Remote {
                     name: "c".into(),
                     url: "/y.git".into(),
-                    backup: false,
+                    role: None,
                     push: vec![],
                     fetch: vec!["theirs".into()],
                 },
+                Remote {
+                    name: "d".into(),
+                    url: "/z.git".into(),
+                    role: Some(RemoteRole::Mirror),
+                    push: vec![],
+                    fetch: vec![],
+                },
+                Remote {
+                    name: "e".into(),
+                    url: "/w.git".into(),
+                    role: None,
+                    push: vec![],
+                    fetch: vec![],
+                },
             ]
         );
+
+        let both = "remote.x.y.gage-mirror true\nremote.x.y.gage-backup true\n";
+        assert!(matches!(
+            parse_remote_config(both),
+            Err(StoreError::RemoteRoles(n)) if n == "x.y"
+        ));
     }
 }

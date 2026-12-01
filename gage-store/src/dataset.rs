@@ -1602,7 +1602,7 @@ mod tests {
 
         let (store, _fsck) = open_store(tmp.path());
         RemoteStore::from(&store)
-            .add("acme", theirs.to_str().unwrap(), false)
+            .add("acme", theirs.to_str().unwrap(), None)
             .unwrap();
         run(git_in(store.path(), ["fetch", "--quiet", "acme"])).unwrap();
         let store = store.reopen().unwrap();

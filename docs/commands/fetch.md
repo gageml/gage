@@ -22,6 +22,11 @@ With no objects, the command fetches the objects the remote records as its fetch
 default, and a remote that records no fetch default is fetched whole. Pass
 `--all` to fetch the whole remote in place of its fetch default.
 
+A mirror is fetched whole on every run. Naming objects of a mirror is an
+error, and `--all` is accepted and changes nothing. A backup remote is not
+fetched, and naming one is an error. [`gage restore`](/commands/restore) takes
+back what it holds. See [Roles](/commands/remote#roles).
+
 | Option      | Description                                                        |
 | ----------- | ------------------------------------------------------------------ |
 | `-a, --all` | Fetch every object and tag from the remote in place of its fetch default. The fetch previews the counts and asks to continue. |
@@ -30,7 +35,8 @@ default, and a remote that records no fetch default is fetched whole. Pass
 
 `--list` prints every tag the remote advertises with how the local store
 compares: new, same, or differs. Objects follow as a count by state. Nothing is
-transferred or written. `--list` accepts a URL or path as well as a remote name.
+transferred or written. `--list` accepts a URL or path as well as a remote
+name, and a remote of any role.
 
 A fetch ends by printing the `gage merge` command that merges what it fetched.
 

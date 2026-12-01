@@ -62,6 +62,7 @@ mod cmd_push;
 mod cmd_query;
 mod cmd_remote;
 mod cmd_resolve;
+mod cmd_restore;
 mod cmd_scan;
 mod cmd_scanner;
 mod cmd_session;
@@ -80,6 +81,7 @@ mod limit;
 mod markdown;
 mod model_prompt;
 mod progress;
+mod remote_role;
 mod scanner_attach;
 mod scanner_spec;
 mod session_filter;
@@ -282,7 +284,8 @@ enum Command {
     /// Push objects to a remote
     ///
     /// Sends the named objects and everything they link. The whole
-    /// store is sent only by `gage backup`.
+    /// store is sent only by `gage backup`. A remote with a role is
+    /// not pushed to.
     Push(cmd_push::PushArgs),
 
     /// Fetch objects from a remote
@@ -290,29 +293,38 @@ enum Command {
     /// Fetches the named objects and what they link, or the whole
     /// remote when none is named and the remote records no fetch
     /// default, and keeps them apart from the objects of the store.
-    /// `gage merge` merges what was fetched.
+    /// `gage merge` merges what was fetched. A mirror is fetched
+    /// whole, and a backup remote is not fetched.
     Fetch(cmd_fetch::FetchArgs),
 
     /// Merge fetched objects into store
     ///
     /// Merges the named objects and what they link, or everything
     /// fetched from the remote with --all. Reports what could not be
-    /// merged. The remote is not contacted.
+    /// merged. The remote is not contacted. A merge from a mirror
+    /// takes named objects alone.
     Merge(cmd_merge::MergeArgs),
 
     /// Fetch and merge objects from a remote or URL
     ///
     /// Fetches the named objects and what they link, or the whole
     /// remote with --all, and merges them. Reports what could not be
-    /// merged.
+    /// merged. A remote with a role is not pulled from.
     Pull(cmd_pull::PullArgs),
 
     /// Back up store to a remote
     ///
     /// Adds every session from each configured source to the store,
     /// then sends every object, tag, and key to a remote added with
-    /// `--backup`. Restoring is `gage pull`.
+    /// `--role backup`. `gage restore` takes back what a backup
+    /// remote holds.
     Backup(cmd_backup::BackupArgs),
+
+    /// Restore store from a backup remote
+    ///
+    /// Fetches everything a backup remote holds and merges it into
+    /// the store. Reports what could not be merged.
+    Restore(cmd_restore::RestoreArgs),
 
     /// Query sessions with SQL
     Query(cmd_query::QueryArgs),
@@ -519,6 +531,7 @@ async fn main() -> ExitCode {
             Command::Merge(args) => cmd_merge::main(args),
             Command::Pull(args) => cmd_pull::main(args),
             Command::Backup(args) => cmd_backup::main(args).await,
+            Command::Restore(args) => cmd_restore::main(args),
         }
     };
     tokio::pin!(cmd);

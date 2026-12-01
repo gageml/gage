@@ -1,7 +1,7 @@
 //! `gage backup`: send the whole store to its backup remotes.
 //!
-//! A run with no argument backs up to every remote that carries the
-//! backup flag, and a run with arguments backs up to each one named.
+//! A run with no argument backs up to every remote that has the
+//! backup role, and a run with arguments backs up to each one named.
 //! The remotes are taken in turn, each with its own preview and its
 //! own confirmation of a replacement or a deletion. A remote that
 //! fails does not stop the run: the rest are still backed up and the
@@ -10,10 +10,10 @@
 //! Every session in each configured source is added to the store
 //! first, so the backup covers what the sources hold as well as what
 //! the store already had. Then every object and tag ref goes. A
-//! configured remote must carry the backup flag, which is the user's
+//! configured remote must have the backup role, which is the user's
 //! standing statement that it may hold everything; the store's
-//! `pre-push` hook accepts the push on that flag alone. A bare Git URL
-//! or path carries no flag, so the confirmation that names it is the
+//! `pre-push` hook accepts the push on that role alone. A bare Git URL
+//! or path has no role, so the confirmation that names it is the
 //! statement, and the push carries the approval digest of the whole
 //! set as `gage push` does.
 //!
@@ -42,7 +42,8 @@ use cliclack as cli;
 use gage_core::config::Config;
 use gage_core::uuid::short_uuid;
 use gage_store::{
-    OBJECT_REFS, PushSet, Remote, RemoteDiff, RemoteStore, Repository, Store, StoreError, TAG_REFS,
+    OBJECT_REFS, PushSet, Remote, RemoteDiff, RemoteRole, RemoteStore, Repository, Store,
+    StoreError, TAG_REFS,
 };
 
 use crate::cmd_session;
@@ -62,9 +63,9 @@ const MAX_REDUCTIONS: usize = 3;
 pub struct BackupArgs {
     /// Backup remotes or URLs (default all backup remotes)
     ///
-    /// Each is a remote added with `gage remote add --backup`, or any
-    /// Git URL or path. With none given, store is backed up to every
-    /// backup remote
+    /// Each is a remote added with `gage remote add --role backup`,
+    /// or any Git URL or path. With none given, store is backed up to
+    /// every backup remote
     #[arg(value_name = "REPOSITORY")]
     repositories: Vec<String>,
 
@@ -191,23 +192,30 @@ fn targets(args: &[String], known: &[Remote]) -> Result<Vec<Repository>, CliErro
     if args.is_empty() {
         let all: Vec<Repository> = known
             .iter()
-            .filter(|r| r.backup)
+            .filter(|r| r.role == Some(RemoteRole::Backup))
             .map(|r| Repository::from_remote(&r.name))
             .collect();
         if all.is_empty() {
             return Err(CliError::message(
-                "gage backup: a backup remote or URL is required; add one with gage remote add --backup",
+                "gage backup: a backup remote or URL is required; add one with gage remote add --role backup",
             ));
         }
         return Ok(all);
     }
     let mut targets = Vec::with_capacity(args.len());
     for arg in args {
-        let repository = match known.iter().find(|r| &r.name == arg) {
-            Some(found) if found.backup => Repository::from_remote(arg),
-            Some(_) => {
+        let repository = match known.iter().find(|r| &r.name == arg).map(|r| r.role) {
+            Some(Some(RemoteRole::Backup)) => Repository::from_remote(arg),
+            Some(Some(RemoteRole::Mirror)) => {
                 return Err(CliError::message(format!(
-                    "gage backup: remote {arg} is not a backup target; add one with gage remote add --backup"
+                    "gage backup: {arg} is a mirror remote, which is read only; \
+                     back up to a remote added with gage remote add --role backup"
+                )));
+            }
+            Some(None) => {
+                return Err(CliError::message(format!(
+                    "gage backup: remote {arg} is not a backup target; \
+                     add one with gage remote add --role backup"
                 )));
             }
             None => Repository::from_url(arg).context("gage backup")?,
@@ -662,11 +670,11 @@ mod tests {
         }
     }
 
-    fn remote(name: &str, backup: bool) -> Remote {
+    fn remote(name: &str, role: Option<RemoteRole>) -> Remote {
         Remote {
             name: name.to_string(),
             url: format!("/srv/{name}.git"),
-            backup,
+            role,
             push: Vec::new(),
             fetch: Vec::new(),
         }
@@ -685,9 +693,10 @@ mod tests {
     #[test]
     fn targets_are_every_backup_remote_unless_some_are_named() {
         let known = [
-            remote("nas", true),
-            remote("team", false),
-            remote("offsite", true),
+            remote("nas", Some(RemoteRole::Backup)),
+            remote("team", None),
+            remote("offsite", Some(RemoteRole::Backup)),
+            remote("site", Some(RemoteRole::Mirror)),
         ];
         let named =
             |names: &[&str]| -> Vec<String> { names.iter().map(ToString::to_string).collect() };
@@ -712,9 +721,19 @@ mod tests {
             ],
             "a target named twice is backed up once"
         );
+        assert_eq!(
+            message(targets(&named(&["nas", "team"]), &known)),
+            "gage backup: remote team is not a backup target; \
+             add one with gage remote add --role backup"
+        );
+        assert_eq!(
+            message(targets(&named(&["site"]), &known)),
+            "gage backup: site is a mirror remote, which is read only; \
+             back up to a remote added with gage remote add --role backup"
+        );
         assert!(
-            message(targets(&named(&["nas", "team"]), &known))
-                .contains("remote team is not a backup target")
+            message(targets(&[], &known[3..])).contains("a backup remote or URL is required"),
+            "a mirror is not a backup remote"
         );
     }
 

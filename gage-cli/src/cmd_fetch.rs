@@ -7,6 +7,10 @@
 //! with none is fetched whole. `--list` shows what the remote has
 //! without fetching.
 //!
+//! A mirror is fetched whole on every run, so naming objects of one
+//! is refused. A backup remote is not fetched: `gage restore` takes
+//! back what it holds.
+//!
 //! A fetch writes the remote's tracking refs and stops: no object of
 //! the store changes, and `gage merge` is the step that changes them.
 //! A URL has no tracking refs to keep, so fetching one is refused in
@@ -22,7 +26,8 @@ use clap::Args;
 use cliclack as cli;
 use gage_core::uuid::short_uuid;
 use gage_store::{
-    FetchSource, KEY_REFS, OBJECT_REFS, RemoteStore, Repository, Store, StoreError, TAG_REFS,
+    FetchSource, KEY_REFS, OBJECT_REFS, RemoteRole, RemoteStore, Repository, Store, StoreError,
+    TAG_REFS,
 };
 
 use tabled::{
@@ -36,6 +41,7 @@ use tabled::{
 use crate::dialog::{self, DialogError, DialogResult};
 use crate::error::CliError;
 use crate::human::count;
+use crate::remote_role::{Transfer, mirror_is_fetched_whole, served_role};
 use crate::style;
 
 #[derive(Args)]
@@ -51,14 +57,17 @@ pub struct FetchArgs {
     /// Tag names, object IDs, or unique ID prefixes as the remote
     /// has them. Everything an object links is fetched with it. With
     /// none, objects that remote records as its fetch default are
-    /// fetched, and a remote with no fetch default is fetched whole
+    /// fetched, and a remote with no fetch default is fetched whole.
+    /// A mirror is fetched whole, and naming objects of one is an
+    /// error
     objects: Vec<String>,
 
     /// Fetch every object and tag from remote
     ///
     /// Fetches the whole remote in place of its fetch default. A
-    /// remote that records no fetch default is fetched whole without
-    /// it. The fetch still previews the counts and asks to continue
+    /// remote that records no fetch default, and a mirror, are
+    /// fetched whole without it. The fetch still previews the counts
+    /// and asks to continue
     #[arg(short, long, conflicts_with = "objects")]
     all: bool,
 
@@ -86,11 +95,17 @@ pub fn main(args: FetchArgs) -> Result<(), CliError> {
             .map_err(CliError::from);
     }
     require_remote(&repository).context("gage fetch")?;
-    // A fetch changes no object of the store, so with nothing named
-    // and no fetch default it takes the whole remote
-    let objects = chosen_objects(&remotes, &repository, args.objects, args.all)
-        .context("gage fetch")?
-        .unwrap_or(Objects::All);
+    let role = served_role(&remotes, &repository, Transfer::Fetch).context("gage fetch")?;
+    let mirror = role == Some(RemoteRole::Mirror);
+    let objects = if mirror {
+        whole_mirror(&remote, &args.objects).context("gage fetch")?
+    } else {
+        // A fetch changes no object of the store, so with nothing
+        // named and no fetch default it takes the whole remote
+        chosen_objects(&remotes, &repository, args.objects, args.all)
+            .context("gage fetch")?
+            .unwrap_or(Objects::All)
+    };
     let source = FetchSource::from(repository);
 
     // The dialog previews and confirms; the fetch runs after it, so
@@ -116,10 +131,19 @@ pub fn main(args: FetchArgs) -> Result<(), CliError> {
     if !fetched.is_empty() {
         println!(
             "Merge into store with: {}",
-            merge_command(&remote, &objects)
+            merge_command(&remote, &objects, mirror)
         );
     }
     Ok(())
+}
+
+/// What a fetch of mirror `remote` takes: all of it, on every run.
+/// Objects named for it are refused.
+fn whole_mirror(remote: &str, named: &[String]) -> anyhow::Result<Objects> {
+    if !named.is_empty() {
+        anyhow::bail!(mirror_is_fetched_whole(remote));
+    }
+    Ok(Objects::All)
 }
 
 /// A fetch keeps what it transfers under the tracking refs of a
@@ -141,10 +165,6 @@ pub enum Objects {
     All,
     /// The named objects, as given, and everything they link
     Named(Vec<String>),
-    /// Every object of the bare type names, and everything they link.
-    /// A type is read from an object's commit, so a transfer takes
-    /// the whole repository and the merge selects
-    Typed(Vec<String>),
 }
 
 /// The objects a merge or pull takes: every one under `--all`, the
@@ -160,8 +180,7 @@ pub fn selected_objects(
 ) -> anyhow::Result<Objects> {
     chosen_objects(remotes, repository, objects, all)?.ok_or_else(|| {
         anyhow::anyhow!(
-            "name objects to {verb}, pass --type to {verb} objects of a type, \
-             or pass --all to {verb} every object; \
+            "name objects to {verb}, or pass --all to {verb} every object; \
              gage fetch --list shows what a remote has"
         )
     })
@@ -316,14 +335,6 @@ pub fn plan_transfer(
     let named: Option<Vec<String>> = match objects {
         Objects::All => {
             cli::log::remark(format!("{} on the remote", ref_counts(advertised.keys())))?;
-            None
-        }
-        Objects::Typed(types) => {
-            cli::log::remark(format!(
-                "{} on the remote, all fetched to select type {}",
-                ref_counts(advertised.keys()),
-                types.join(", ")
-            ))?;
             None
         }
         Objects::Named(objects) => {
@@ -507,15 +518,13 @@ fn fetched_line(remote: &str, fetched: &HashSet<String>) -> String {
     )
 }
 
-/// The merge that takes what a fetch of `objects` brought.
-fn merge_command(remote: &str, objects: &Objects) -> String {
+/// The merge that takes what a fetch of `objects` brought. A merge
+/// from a mirror names its objects.
+fn merge_command(remote: &str, objects: &Objects, mirror: bool) -> String {
     match objects {
+        Objects::All if mirror => format!("gage merge {remote} <OBJECT>..."),
         Objects::All => format!("gage merge {remote} --all"),
         Objects::Named(objects) => format!("gage merge {remote} {}", objects.join(" ")),
-        Objects::Typed(types) => {
-            let options: Vec<String> = types.iter().map(|t| format!("--type {t}")).collect();
-            format!("gage merge {remote} {}", options.join(" "))
-        }
     }
 }
 
@@ -523,9 +532,7 @@ fn merge_command(remote: &str, objects: &Objects) -> String {
 pub mod tests {
     use std::path::Path;
 
-    use gage_store::{
-        IssueInput, IssueStatus, IssueStore, NoteInput, NoteStore, NoteValue, TagStore,
-    };
+    use gage_store::{NoteInput, NoteStore, NoteValue, TagStore};
 
     use super::*;
 
@@ -544,7 +551,7 @@ pub mod tests {
         let up = open_store(tmp.path(), "up");
         let down = open_store(tmp.path(), "down");
         RemoteStore::from(&down)
-            .add("up", up.path().to_str().unwrap(), false)
+            .add("up", up.path().to_str().unwrap(), None)
             .unwrap();
         (tmp, up, down)
     }
@@ -563,21 +570,6 @@ pub mod tests {
             .unwrap()
     }
 
-    /// An open issue that cites the notes `evidence`
-    pub fn issue(store: &Store, name: &str, evidence: &[String]) -> String {
-        IssueStore::from(store)
-            .create(IssueInput {
-                name,
-                title: "t",
-                description: None,
-                author: "user:test",
-                status: IssueStatus::Open,
-                evidence,
-                key: None,
-            })
-            .unwrap()
-    }
-
     pub fn object_ref(id: &str) -> String {
         format!("{OBJECT_REFS}{id}")
     }
@@ -588,7 +580,7 @@ pub mod tests {
             .ls_remote(source.repository())
             .unwrap();
         let named = match objects {
-            Objects::All | Objects::Typed(_) => None,
+            Objects::All => None,
             Objects::Named(objects) => {
                 Some(resolve_objects(objects, &advertised, "on the remote").unwrap())
             }
@@ -605,8 +597,8 @@ pub mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = open_store(tmp.path(), "store");
         let remotes = RemoteStore::from(&store);
-        remotes.add("up", "/srv/up.git", false).unwrap();
-        remotes.add("bare", "/srv/bare.git", false).unwrap();
+        remotes.add("up", "/srv/up.git", None).unwrap();
+        remotes.add("bare", "/srv/bare.git", None).unwrap();
         remotes
             .set_fetch("up", &["theirs".to_string(), "7zzz".to_string()])
             .unwrap();
@@ -618,7 +610,7 @@ pub mod tests {
 
         match objects("up", false).unwrap() {
             Objects::Named(named) => assert_eq!(named, ["theirs", "7zzz"]),
-            Objects::All | Objects::Typed(_) => panic!("the default is named objects"),
+            Objects::All => panic!("the default is named objects"),
         }
         assert!(matches!(objects("bare", true).unwrap(), Objects::All));
         for none in ["bare", "/srv/url.git"] {
@@ -635,7 +627,7 @@ pub mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = open_store(tmp.path(), "store");
         let remotes = RemoteStore::from(&store);
-        remotes.add("up", "/srv/up.git", false).unwrap();
+        remotes.add("up", "/srv/up.git", None).unwrap();
 
         require_remote(&remotes.resolve("up").unwrap()).unwrap();
         let err = require_remote(&remotes.resolve("/srv/url.git").unwrap())
@@ -697,18 +689,53 @@ pub mod tests {
 
     #[test]
     fn the_merge_hint_repeats_what_was_fetched() {
-        assert_eq!(merge_command("up", &Objects::All), "gage merge up --all");
         assert_eq!(
-            merge_command("up", &Objects::Named(vec!["v1".into(), "7zz".into()])),
+            merge_command("up", &Objects::All, false),
+            "gage merge up --all"
+        );
+        assert_eq!(
+            merge_command(
+                "up",
+                &Objects::Named(vec!["v1".into(), "7zz".into()]),
+                false
+            ),
             "gage merge up v1 7zz"
         );
         assert_eq!(
-            merge_command("up", &Objects::Typed(vec!["issue".into(), "note".into()])),
-            "gage merge up --type issue --type note"
+            merge_command("site", &Objects::All, true),
+            "gage merge site <OBJECT>..."
         );
         assert_eq!(
             fetched_line("up", &HashSet::new()),
             "Nothing to fetch from up"
+        );
+    }
+
+    /// A fetch of a mirror takes everything the remote has and no
+    /// local ref, and objects named for a mirror are refused.
+    #[test]
+    fn a_fetch_of_a_mirror_takes_the_whole_remote_and_refuses_named_objects() {
+        let (_tmp, up, down) = pair();
+        let ids = [note(&up, "a"), note(&up, "b")];
+        RemoteStore::from(&down)
+            .set_role("up", Some(RemoteRole::Mirror))
+            .unwrap();
+        let source = FetchSource::from(Repository::from_remote("up"));
+
+        let objects = whole_mirror("up", &[]).unwrap();
+        assert!(matches!(objects, Objects::All));
+        transfer(&down, &source, &plan(&down, &source, &objects)).unwrap();
+
+        let tracked = down.tracking_refs(&source).unwrap();
+        for id in &ids {
+            assert!(tracked.contains_key(&object_ref(id)));
+            assert_eq!(down.rev_parse(&object_ref(id)).unwrap(), None);
+        }
+        let err = whole_mirror("up", &[ids[0].clone()]).err().unwrap();
+        assert_eq!(
+            err.to_string(),
+            "up is a mirror remote, which is fetched whole; fetch it with gage fetch up \
+             and merge named objects with gage merge up <OBJECT>..."
         );
     }
 

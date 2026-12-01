@@ -17,6 +17,10 @@ gage push [OPTIONS] <REPOSITORY> [OBJECTS]...
 tag names, object IDs, or unique ID prefixes. With no objects, the command
 pushes the objects the remote records as its push default.
 
+A remote with a role is not pushed to, and naming one is an error. A backup
+remote is sent the whole store by [`gage backup`](/commands/backup), and a
+mirror is read only. See [Roles](/commands/remote#roles).
+
 | Option         | Description                                    |
 | -------------- | ---------------------------------------------- |
 | `--with-notes` | Also push notes that target the named objects  |

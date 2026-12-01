@@ -8,6 +8,7 @@ use std::process::ExitStatus;
 use gage_core::style::IdHighlighter;
 
 use crate::index::IdMatch;
+use crate::remote::RemoteRole;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -104,6 +105,24 @@ pub enum StoreError {
     RemoteNotFound(String),
     /// A default object of a remote that is empty or holds whitespace
     RemoteObject(String),
+    /// A remote whose config records both the backup and the mirror
+    /// role
+    RemoteRoles(String),
+    /// A role for a remote that records default objects: `push` and
+    /// `fetch` say which directions record one
+    RemoteRoleDefaults {
+        name: String,
+        role: RemoteRole,
+        push: bool,
+        fetch: bool,
+    },
+    /// Default objects of `direction`, "push" or "fetch", for a remote
+    /// that has a role
+    RemoteDefaultRole {
+        name: String,
+        role: RemoteRole,
+        direction: &'static str,
+    },
     /// A remote whose tracking refs hold no object: nothing was
     /// fetched from it
     RemoteNotFetched(String),
@@ -281,6 +300,46 @@ impl fmt::Display for StoreError {
                 f,
                 "invalid object {object:?}: an object is a tag, an ID, or an ID prefix"
             ),
+            StoreError::RemoteRoles(name) => write!(
+                f,
+                "remote {name} records both the backup and the mirror role \
+                 (remote.{name}.gage-backup and remote.{name}.gage-mirror in the store's Git \
+                 config); unset one of them"
+            ),
+            StoreError::RemoteRoleDefaults {
+                name,
+                role,
+                push,
+                fetch,
+            } => {
+                let (what, clear) = match (push, fetch) {
+                    (true, true) => (
+                        "push and fetch defaults",
+                        "clear them first: gage remote edit {name} --no-push --no-fetch",
+                    ),
+                    (true, false) => (
+                        "a push default",
+                        "clear it first: gage remote edit {name} --no-push",
+                    ),
+                    (false, _) => (
+                        "a fetch default",
+                        "clear it first: gage remote edit {name} --no-fetch",
+                    ),
+                };
+                write!(
+                    f,
+                    "remote {name} records {what}, which a {role} remote does not have; {}",
+                    clear.replace("{name}", name)
+                )
+            }
+            StoreError::RemoteDefaultRole {
+                name,
+                role,
+                direction,
+            } => write!(
+                f,
+                "remote {name} is a {role} remote, which records no {direction} default"
+            ),
             StoreError::ListPattern(what) => write!(f, "invalid pattern: {what}"),
             StoreError::PathNotFound(path) => write!(f, "no such path: {path}"),
             StoreError::PathAmbiguous { pattern, count } => {
@@ -348,6 +407,9 @@ impl std::error::Error for StoreError {
             | StoreError::RemoteExists(_)
             | StoreError::RemoteNotFound(_)
             | StoreError::RemoteObject(_)
+            | StoreError::RemoteRoles(_)
+            | StoreError::RemoteRoleDefaults { .. }
+            | StoreError::RemoteDefaultRole { .. }
             | StoreError::RemoteNotFetched(_)
             | StoreError::StoredRemoteWrite(_)
             | StoreError::Withheld(_)

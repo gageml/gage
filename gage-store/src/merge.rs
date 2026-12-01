@@ -627,7 +627,7 @@ mod tests {
     use crate::issue::{IssueInput, IssueStatus, StatusReason};
     use crate::note::{NoteEdit, NoteInput, NoteStore, NoteValue};
     use crate::refs::object_ref;
-    use crate::remote::{RemoteStore, Repository};
+    use crate::remote::{RemoteRole, RemoteStore, Repository};
     use crate::session::tests::{FakeDriver, attrs_with_origin, fake, write_session_dir};
     use crate::test_support::open_store;
     use crate::{
@@ -686,10 +686,10 @@ mod tests {
         let (a, _fa) = open_store(&dir.path().join("a"));
         let (b, _fb) = open_store(&dir.path().join("b"));
         RemoteStore::from(&a)
-            .add("b", b.path().to_str().unwrap(), true)
+            .add("b", b.path().to_str().unwrap(), Some(RemoteRole::Backup))
             .unwrap();
         RemoteStore::from(&b)
-            .add("a", a.path().to_str().unwrap(), true)
+            .add("a", a.path().to_str().unwrap(), Some(RemoteRole::Backup))
             .unwrap();
         std::mem::forget(_fa);
         std::mem::forget(_fb);

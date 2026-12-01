@@ -9,7 +9,9 @@
 //! the set that leaves is the set that was shown. The destination is
 //! a configured remote or a bare Git URL or path; a push writes
 //! nothing local either way. With no argument, the objects are the
-//! ones the remote records as its push default.
+//! ones the remote records as its push default. A remote with a role
+//! is not pushed to: a backup remote is sent the whole store by
+//! `gage backup`, and a mirror is read only.
 //!
 //! A retraction is sent in place of the commit the remote holds: a
 //! tombstone, a published session written again without descent, and
@@ -36,12 +38,14 @@ use crate::cmd_session::run_query;
 use crate::dialog;
 use crate::error::CliError;
 use crate::human::count;
+use crate::remote_role::{Transfer, served_role};
 
 #[derive(Args)]
 pub struct PushArgs {
     /// Remote or URL to push to
     ///
-    /// A remote name from `gage remote add`, or any Git URL or path
+    /// A remote name from `gage remote add`, or any Git URL or path.
+    /// A remote with a role is not pushed to
     repository: String,
 
     /// Objects to push (tag, ID, or prefix)
@@ -82,6 +86,7 @@ pub async fn main(args: PushArgs) -> Result<(), CliError> {
         .resolve(&args.repository)
         .context("gage push")?;
     let remote = repository.name();
+    served_role(&RemoteStore::from(&store), &repository, Transfer::Push).context("gage push")?;
     let named = objects_to_push(&RemoteStore::from(&store), &repository, args.objects)
         .context("gage push")?;
 
@@ -421,8 +426,8 @@ mod tests {
     fn a_push_with_no_object_takes_the_push_default_of_the_remote() {
         let (_tmp, store) = open_store();
         let remotes = RemoteStore::from(&store);
-        remotes.add("up", "/srv/up.git", false).unwrap();
-        remotes.add("bare", "/srv/bare.git", false).unwrap();
+        remotes.add("up", "/srv/up.git", None).unwrap();
+        remotes.add("bare", "/srv/bare.git", None).unwrap();
         remotes
             .set_push("up", &["work".to_string(), "7zzz".to_string()])
             .unwrap();

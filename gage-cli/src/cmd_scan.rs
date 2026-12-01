@@ -2274,7 +2274,7 @@ mod tests {
     use clap::Parser;
     use gage_core::uuid::new_uuid;
     use gage_session::SourceOptions;
-    use gage_store::{RemoteStore, ScanStore, Store};
+    use gage_store::{RemoteRole, RemoteStore, ScanStore, Store};
 
     use super::*;
     use crate::{Cli, Command};
@@ -2428,7 +2428,7 @@ mod tests {
         let store = Store::open_with_cache_root(&ours, &cache).unwrap();
         let own = add_stored(&store, &claude_root, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
         RemoteStore::from(&store)
-            .add("acme", theirs.to_str().unwrap(), false)
+            .add("acme", theirs.to_str().unwrap(), Some(RemoteRole::Mirror))
             .unwrap();
 
         let run_args = |argv: &[&str]| {

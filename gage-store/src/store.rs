@@ -443,7 +443,7 @@ mod tests {
     use super::*;
     use crate::admin::{HOOK_VERSION, UPDATE_HOOK, UPDATE_HOOK_PATH};
     use crate::test_support::{cache_root_for, init_for_test, open};
-    use crate::{NoteInput, NoteStore, NoteValue, RemoteStore, TagStore};
+    use crate::{NoteInput, NoteStore, NoteValue, RemoteRole, RemoteStore, TagStore};
 
     #[test]
     fn open_reads_version() {
@@ -777,7 +777,7 @@ mod tests {
         let store = open(&ours).unwrap();
         let our_note = note(&store, "ours");
         RemoteStore::from(&store)
-            .add("acme", theirs.to_str().unwrap(), false)
+            .add("acme", theirs.to_str().unwrap(), Some(RemoteRole::Mirror))
             .unwrap();
         (ours, theirs, their_note, our_note)
     }

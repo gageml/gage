@@ -8,12 +8,54 @@ description:
 The `gage remote` command manages remotes. A remote is a Git repository the
 store pushes to, fetches from, or backs up to. See
 [`gage push`](/commands/push), [`gage fetch`](/commands/fetch),
-[`gage merge`](/commands/merge), [`gage pull`](/commands/pull), and
-[`gage backup`](/commands/backup).
+[`gage merge`](/commands/merge), [`gage pull`](/commands/pull),
+[`gage backup`](/commands/backup), and [`gage restore`](/commands/restore).
 
 ```cli
 gage remote <COMMAND>
 ```
+
+## Roles
+
+A remote has at most one role. The role says what the remote is for, and the
+commands refuse a use the role does not allow.
+
+A backup remote is a repository this store sends its whole store to.
+[`gage backup`](/commands/backup) sends the store to it, and
+[`gage restore`](/commands/restore) takes back everything it holds. No other
+command uses a backup remote.
+
+A mirror is this store's read-only copy of another site's store.
+[`gage fetch`](/commands/fetch) fetches the whole of it on every run, and
+nothing is ever sent to it. The fetched objects are kept apart from the
+objects of the store, and the `--stored-remote` option of a command reads
+them. [`gage merge`](/commands/merge) merges the objects it is given by name
+into the store.
+
+Every repository used in one of these roles has one writer. A backup remote is
+written by the store it backs up, and a mirror is written by the site it
+copies.
+
+A remote with no role is pushed to, fetched from, and pulled from by named
+objects.
+
+| Command        | Backup remote | Mirror              | No role                    |
+| -------------- | ------------- | ------------------- | -------------------------- |
+| `gage backup`  | Yes           | Error               | Error                      |
+| `gage restore` | Yes           | Error               | Error                      |
+| `gage push`    | Error         | Error               | Yes                        |
+| `gage fetch`   | Error         | Fetches all of it   | Yes                        |
+| `gage merge`   | Error         | Named objects only  | Yes                        |
+| `gage pull`    | Error         | Error               | Yes                        |
+
+Each error names the remote, its role, and the command to use. The roles apply
+to a remote given by its name. A Git URL or path given to a command has no
+role.
+
+A remote with a role records no objects to push or fetch. `--push` and
+`--fetch` are refused for it, and `--role` is refused for a remote that
+records objects to push or fetch until they are cleared with `--no-push` and
+`--no-fetch`.
 
 ## remote add
 
@@ -28,9 +70,9 @@ What Gage stores there is not transferred by a clone or seen by a checkout.
 
 | Option             | Description                                                             |
 | ------------------ | ----------------------------------------------------------------------- |
+| `--role <ROLE>`    | Set the remote's role: `backup` or `mirror`. See [Roles](#roles).      |
 | `--push <OBJECT>`  | Object to push, as a tag, ID, or prefix (repeatable). `gage push` sends these objects, and everything they link, when no object is named. |
 | `--fetch <OBJECT>` | Object to fetch, as a tag, ID, or prefix (repeatable). `gage fetch`, `gage merge`, and `gage pull` take these objects, and everything they link, when no object is named. |
-| `-b, --backup`     | Mark the remote as a backup target. `gage backup` sends the whole store to a backup target and refuses any other remote. |
 | `-y, --yes`        | Skip confirmation prompt                                                |
 
 Each `--push` and `--fetch` object is recorded as given. It is resolved when
@@ -38,7 +80,8 @@ pushed, or against what the remote has when fetched.
 
 ## remote list
 
-List remotes.
+List remotes. The `Role` column shows the role of each remote and is empty
+for a remote with no role.
 
 ```cli
 gage remote list
@@ -56,8 +99,8 @@ gage remote edit [OPTIONS] <NAME>
 | Option                    | Description                                                              |
 | ------------------------- | ------------------------------------------------------------------------ |
 | `--url <URL>`             | Replace the remote URL                                                   |
-| `--backup`                | Mark the remote as a backup target                                       |
-| `--no-backup`             | Clear the backup target mark                                             |
+| `--role <ROLE>`           | Replace the remote's role: `backup` or `mirror`. See [Roles](#roles).   |
+| `--no-role`               | Clear the remote's role                                                  |
 | `--push <OBJECT>`         | Replace the objects `gage push` sends when no object is named (repeatable) |
 | `--add-push <OBJECT>`     | Add an object to push (repeatable)                                       |
 | `--remove-push <OBJECT>`  | Remove an object to push (repeatable)                                    |
@@ -70,7 +113,14 @@ gage remote edit [OPTIONS] <NAME>
 
 An `OBJECT` is a tag, an ID, or an ID prefix. `--push` cannot be combined with
 `--add-push`, `--remove-push`, or `--no-push`, and `--fetch` follows the same
-rule. Removing an object the remote does not record is an error.
+rule. Removing an object the remote does not record is an error. `--role`
+cannot be combined with `--no-role`.
+
+One edit can clear the objects and set a role:
+
+```cli
+gage remote edit offsite --no-push --no-fetch --role backup
+```
 
 ## remote rename
 

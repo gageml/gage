@@ -2,11 +2,14 @@
 //!
 //! The repository is a configured remote that `gage fetch` has
 //! fetched. With objects named, those objects and everything they
-//! link are merged; with `--type`, every fetched object of a type
-//! and everything it links are; with `--all`, every fetched object
-//! and tag is. With none of these, the objects are the ones the
-//! remote records as its fetch default. The objects are resolved against the fetched refs,
+//! link are merged; with `--all`, every fetched object and tag is.
+//! With neither, the objects are the ones the remote records as its
+//! fetch default. The objects are resolved against the fetched refs,
 //! and the remote is never contacted.
+//!
+//! A merge from a mirror takes named objects alone, so the store
+//! gains from another site's store only what the user names. A backup
+//! remote is not merged from: `gage restore` takes back what it holds.
 //!
 //! A divergence the type can merge is merged; one it cannot is
 //! reported as a conflict and left, and `--ours` or `--theirs` on a
@@ -22,7 +25,7 @@ use clap::Args;
 use cliclack as cli;
 use gage_core::uuid::short_uuid;
 use gage_store::{
-    Conflict, FetchSource, MergeReport, OBJECT_REFS, Outcome, RemoteStore, Repository, Side, Store,
+    Conflict, FetchSource, MergeReport, Outcome, RemoteRole, RemoteStore, Repository, Side, Store,
     TAG_REFS,
 };
 
@@ -32,7 +35,7 @@ use crate::cmd_fetch::{
 };
 use crate::dialog::{self, DialogError, DialogResult};
 use crate::error::CliError;
-use crate::target::type_name;
+use crate::remote_role::{Transfer, served_role};
 
 #[derive(Args)]
 pub struct MergeArgs {
@@ -47,19 +50,18 @@ pub struct MergeArgs {
     /// Tag names, object IDs, or unique ID prefixes as the fetch
     /// of remote has them. Everything an object links is merged with
     /// it. With none, objects that remote records as its fetch
-    /// default are merged; pass --all to merge everything fetched
+    /// default are merged; pass --all to merge everything fetched. A
+    /// merge from a mirror requires named objects
     objects: Vec<String>,
 
     /// Merge every fetched object and tag
     ///
     /// Required when no object is named and remote records no fetch
     /// default. The merge still previews the
-    /// counts and asks to continue
+    /// counts and asks to continue. Refused for a mirror, which is
+    /// merged from by named objects
     #[arg(short, long, conflicts_with = "objects")]
     all: bool,
-
-    #[command(flatten)]
-    types: TypeArgs,
 
     #[command(flatten)]
     resolve: ResolveArgs,
@@ -69,31 +71,6 @@ pub struct MergeArgs {
     yes: bool,
 }
 
-/// The objects a merge or pull takes by their type
-#[derive(Args)]
-pub struct TypeArgs {
-    /// Merge objects of type (repeatable)
-    ///
-    /// Merges every object of TYPE and everything it links, in place
-    /// of named objects. One of attachment, dataset, issue, note,
-    /// scan, session, or share. A pull transfers every object from
-    /// remote to read its type, and merges only those selected
-    #[arg(
-        long,
-        conflicts_with_all = ["objects", "all"],
-        hide_possible_values = true,
-        value_parser = ["attachment", "dataset", "issue", "note", "scan", "session", "share"]
-    )]
-    r#type: Vec<String>,
-}
-
-impl TypeArgs {
-    /// The selection the option names, when it is given.
-    pub fn objects(&self) -> Option<Objects> {
-        (!self.r#type.is_empty()).then(|| Objects::Typed(self.r#type.clone()))
-    }
-}
-
 /// How a merge settles a divergence it cannot merge. A side goes
 /// with named objects alone. Clap drops what an option requires once
 /// an option that conflicts with the required one is given, so each
@@ -101,11 +78,11 @@ impl TypeArgs {
 #[derive(Args)]
 pub struct ResolveArgs {
     /// Keep local side on conflict
-    #[arg(long, requires = "objects", conflicts_with_all = ["theirs", "all", "type"])]
+    #[arg(long, requires = "objects", conflicts_with_all = ["theirs", "all"])]
     ours: bool,
 
     /// Take remote side on conflict
-    #[arg(long, requires = "objects", conflicts_with_all = ["all", "type"])]
+    #[arg(long, requires = "objects", conflicts_with = "all")]
     theirs: bool,
 }
 
@@ -124,20 +101,22 @@ pub fn main(args: MergeArgs) -> Result<(), CliError> {
     let store = Store::open(&gage_store::store_path()).context("gage merge")?;
     let remotes = RemoteStore::from(&store);
     let repository = remotes.resolve(&args.remote).context("gage merge")?;
+    let role = served_role(&remotes, &repository, Transfer::Merge).context("gage merge")?;
     let source = FetchSource::from(repository);
-    let tracked = fetched_refs(&store, &source).context("gage merge")?;
-    let objects = match args.types.objects() {
-        Some(typed) => typed,
-        None => selected_objects(
+    let remote = source.repository().name().to_string();
+    let objects = if role == Some(RemoteRole::Mirror) {
+        named_of_mirror(&remote, args.objects).context("gage merge")?
+    } else {
+        selected_objects(
             &remotes,
             source.repository(),
             args.objects,
             args.all,
             "merge",
         )
-        .context("gage merge")?,
+        .context("gage merge")?
     };
-    let remote = source.repository().name().to_string();
+    let tracked = fetched_refs(&store, &source).context("gage merge")?;
 
     let mut only: Option<Option<HashSet<String>>> = None;
     dialog::run(&format!("Merge from {remote}"), || {
@@ -153,6 +132,19 @@ pub fn main(args: MergeArgs) -> Result<(), CliError> {
         return Err(CliError::exit(1));
     }
     Ok(())
+}
+
+/// What a merge from mirror `remote` takes: the objects named. A
+/// merge with none named, which `--all` is, is refused, so nothing of
+/// another site's store is merged that the user did not name.
+fn named_of_mirror(remote: &str, named: Vec<String>) -> anyhow::Result<Objects> {
+    if named.is_empty() {
+        anyhow::bail!(
+            "{remote} is a mirror remote, which is merged from by named objects; \
+             name objects to merge: gage merge {remote} <OBJECT>..."
+        );
+    }
+    Ok(Objects::Named(named))
 }
 
 /// The refs a fetch of `source` tracked, keyed by the real ref name.
@@ -200,9 +192,6 @@ fn merge_dialog(
         Objects::Named(objects) => Some(
             named_closure(store, source, tracked, objects, &place).map_err(DialogError::Failed)?,
         ),
-        Objects::Typed(types) => Some(
-            typed_closure(store, source, tracked, types, &place).map_err(DialogError::Failed)?,
-        ),
     };
     if let Some(selected) = &selected {
         let mut names: Vec<&String> = selected.iter().collect();
@@ -228,33 +217,6 @@ fn named_closure(
     link_closure(store, source, &named, tracked, |_| Ok(())).map_err(|e| e.to_string())
 }
 
-/// The fetched objects of `types`, bare type names, and everything
-/// they link among the fetched refs. A deleted object keeps its type,
-/// so the remote's deletion of one is selected too. An error is the
-/// lines to show.
-pub fn typed_closure(
-    store: &Store,
-    source: &FetchSource,
-    tracked: &BTreeMap<String, String>,
-    types: &[String],
-    place: &str,
-) -> Result<HashSet<String>, String> {
-    let mut roots: Vec<String> = Vec::new();
-    for (ref_name, sha) in tracked {
-        if !ref_name.starts_with(OBJECT_REFS) {
-            continue;
-        }
-        let header = store.read_header(sha).map_err(|e| e.to_string())?;
-        if types.iter().any(|t| t == type_name(&header.object_type)) {
-            roots.push(ref_name.clone());
-        }
-    }
-    if roots.is_empty() {
-        return Err(format!("no object of type {} {place}", types.join(" or ")));
-    }
-    link_closure(store, source, &roots, tracked, |_| Ok(())).map_err(|e| e.to_string())
-}
-
 /// Decide the local refs from the tracking refs of `source`: every
 /// one, or those named in `only`. `choose` resolves a divergence that
 /// would otherwise be a conflict. An error is the lines to show.
@@ -275,6 +237,7 @@ pub fn merge(
 pub enum Run {
     Merge,
     Pull,
+    Restore,
 }
 
 impl Run {
@@ -282,6 +245,7 @@ impl Run {
         match self {
             Run::Merge => "merge",
             Run::Pull => "pull",
+            Run::Restore => "restore",
         }
     }
 
@@ -289,7 +253,22 @@ impl Run {
         match self {
             Run::Merge => "Merged",
             Run::Pull => "Pulled",
+            Run::Restore => "Restored",
         }
+    }
+
+    /// The run that settles the conflicts this one reported. A merge
+    /// or pull takes a side for named objects; a restore takes one
+    /// for everything the remote holds.
+    fn resolve_command(self, source: &str) -> String {
+        let objects = match self {
+            Run::Merge | Run::Pull => " <OBJECT>...",
+            Run::Restore => "",
+        };
+        format!(
+            "gage {} {source}{objects} --ours | --theirs",
+            self.command()
+        )
     }
 }
 
@@ -361,8 +340,8 @@ fn report_lines(run: Run, source: &str, report: &MergeReport) -> Vec<String> {
     ));
     if report.conflicts().next().is_some() {
         lines.push(format!(
-            "Resolve a conflict with: gage {} {source} <OBJECT>... --ours | --theirs",
-            run.command()
+            "Resolve a conflict with: {}",
+            run.resolve_command(source)
         ));
     }
     lines
@@ -372,10 +351,10 @@ fn report_lines(run: Run, source: &str, report: &MergeReport) -> Vec<String> {
 mod tests {
     use std::fs;
 
-    use gage_store::{NoteEdit, NoteStore, NoteValue, TagStore};
+    use gage_store::{NoteEdit, NoteStore, NoteValue, OBJECT_REFS, TagStore};
 
     use super::*;
-    use crate::cmd_fetch::tests::{issue, note, object_ref, open_store, pair, plan};
+    use crate::cmd_fetch::tests::{note, object_ref, open_store, pair, plan};
     use crate::cmd_fetch::transfer;
 
     fn edit_note(store: &Store, id: &str, value: &str) {
@@ -489,47 +468,39 @@ mod tests {
         assert_eq!(err, "zzzz: not found in the fetch of up");
     }
 
-    /// A merge by type takes every fetched object of the type with
-    /// the notes it cites, and leaves the rest of the fetch unmerged.
+    /// A merge from a mirror takes the objects named and what they
+    /// link, and is refused with none named, as it is under --all.
     #[test]
-    fn a_typed_merge_takes_the_objects_of_the_type_and_what_they_link() {
+    fn a_merge_from_a_mirror_takes_named_objects_alone() {
         let (_tmp, up_store, down) = pair();
-        let cited = note(&up_store, "cited");
+        let id = note(&up_store, "n");
         let other = note(&up_store, "other");
-        let with_evidence = issue(&up_store, "a", std::slice::from_ref(&cited));
-        let alone = issue(&up_store, "b", &[]);
+        RemoteStore::from(&down)
+            .set_role("up", Some(RemoteRole::Mirror))
+            .unwrap();
         fetch_all(&down);
         let source = up();
         let tracked = fetched_refs(&down, &source).unwrap();
-        let types = ["issue".to_string()];
 
-        let only = typed_closure(&down, &source, &tracked, &types, "here").unwrap();
-        let expected: HashSet<String> = [&with_evidence, &alone, &cited]
-            .map(|id| object_ref(id))
-            .into();
-        assert_eq!(only, expected);
+        let Objects::Named(named) = named_of_mirror("up", vec![id.clone()]).unwrap() else {
+            panic!("a merge from a mirror names its objects");
+        };
+        let only = named_closure(&down, &source, &tracked, &named, "here").unwrap();
         merge(&down, &source, Some(&only), None).unwrap();
 
-        for id in [&with_evidence, &alone, &cited] {
-            assert!(down.rev_parse(&object_ref(id)).unwrap().is_some());
-        }
+        assert!(down.rev_parse(&object_ref(&id)).unwrap().is_some());
         assert_eq!(down.rev_parse(&object_ref(&other)).unwrap(), None);
-
-        let err = typed_closure(
-            &down,
-            &source,
-            &tracked,
-            &["scan".to_string(), "share".to_string()],
-            "in the fetch of up",
-        )
-        .unwrap_err();
-        assert_eq!(err, "no object of type scan or share in the fetch of up");
+        let err = named_of_mirror("up", Vec::new()).err().unwrap();
+        assert_eq!(
+            err.to_string(),
+            "up is a mirror remote, which is merged from by named objects; \
+             name objects to merge: gage merge up <OBJECT>..."
+        );
     }
 
-    /// The option takes a bare type name, and neither named objects,
-    /// --all, nor a side for conflicts goes with it.
+    /// The option that selected objects by type is gone.
     #[test]
-    fn the_type_option_names_known_types_and_excludes_other_selections() {
+    fn the_type_option_is_not_accepted() {
         use clap::Parser;
 
         #[derive(Parser)]
@@ -537,22 +508,10 @@ mod tests {
             #[command(flatten)]
             args: MergeArgs,
         }
-        let parse = |args: &[&str]| Cli::try_parse_from([&["merge", "up"], args].concat());
-
-        let cli = parse(&["--type", "issue", "--type", "note"]).ok().unwrap();
-        match cli.args.types.objects() {
-            Some(Objects::Typed(types)) => assert_eq!(types, ["issue", "note"]),
-            _ => panic!("the option selects by type"),
-        }
-        assert!(parse(&[]).ok().unwrap().args.types.objects().is_none());
-        for refused in [
-            &["--type", "gage::issue"][..],
-            &["--type", "issue", "7zz"],
-            &["--type", "issue", "--all"],
-            &["--type", "issue", "--theirs"],
-        ] {
-            assert!(parse(refused).is_err(), "{refused:?}");
-        }
+        let Err(err) = Cli::try_parse_from(["merge", "up", "--type", "issue"]) else {
+            panic!("parsed --type");
+        };
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 
     /// A side for conflicts goes with named objects, and is refused
@@ -620,6 +579,24 @@ mod tests {
         assert_eq!(
             report_lines(Run::Pull, "/srv/up.git", &report),
             ["Nothing to pull from /srv/up.git"]
+        );
+        assert_eq!(
+            report_lines(Run::Restore, "offsite", &report),
+            ["Nothing to restore from offsite"]
+        );
+    }
+
+    /// A restore takes a side for everything, so the run that settles
+    /// its conflicts names no object.
+    #[test]
+    fn a_conflict_names_the_run_that_resolves_it_for_each_command() {
+        assert_eq!(
+            Run::Pull.resolve_command("up"),
+            "gage pull up <OBJECT>... --ours | --theirs"
+        );
+        assert_eq!(
+            Run::Restore.resolve_command("offsite"),
+            "gage restore offsite --ours | --theirs"
         );
     }
 }

@@ -14,6 +14,7 @@ use tabled::{
     },
 };
 
+use crate::cmd_remote::remote_line;
 use crate::dialog;
 use crate::error::CliError;
 use crate::human::{count, format_size};
@@ -297,10 +298,7 @@ fn status_rows(status: &StoreStatus) -> Vec<Vec<String>> {
     let remotes = status
         .remotes
         .iter()
-        .map(|r| {
-            let backup = if r.backup { " (backup)" } else { "" };
-            format!("{} {}{backup}", r.name, r.url)
-        })
+        .map(remote_line)
         .collect::<Vec<_>>()
         .join("\n");
     let mut rows: Vec<Vec<String>> = vec![

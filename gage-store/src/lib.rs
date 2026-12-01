@@ -111,8 +111,8 @@ pub use query::{
 };
 pub use refs::{GENERATION, KEY_REFS, OBJECT_REFS, ROOT as REFS_ROOT, RefRoot, TAG_REFS};
 pub use remote::{
-    FetchSource, LeasedRef, PushSet, Remote, RemoteDiff, RemoteStore, Repository, Retraction,
-    tracking_prefix, validate_objects as validate_remote_objects,
+    FetchSource, LeasedRef, PushSet, Remote, RemoteDiff, RemoteRole, RemoteStore, Repository,
+    Retraction, tracking_prefix, validate_objects as validate_remote_objects,
 };
 pub use scan::{
     AgentAttrs, AgentRecord, DirFiles, LOG_NAMES, OBJECT_TYPE as SCAN_TYPE, ScanAttrs, ScanContent,

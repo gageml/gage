@@ -166,6 +166,7 @@ const SIDEBAR: SidebarItem[] = [
       { text: "fetch", link: "/commands/fetch" },
       { text: "merge", link: "/commands/merge" },
       { text: "backup", link: "/commands/backup" },
+      { text: "restore", link: "/commands/restore" },
       { text: "store", link: "/commands/store" },
       { text: "index", link: "/commands/index" },
       { text: "mcp", link: "/commands/mcp" },

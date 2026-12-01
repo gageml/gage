@@ -1,0 +1,416 @@
+//! What `gage push`, `fetch`, `merge`, `pull`, `backup`, and `restore`
+//! do with a backup remote and with a mirror.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+fn run(home: &Path, args: &[&str]) -> (i32, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_gage"))
+        .args(args)
+        .env("GAGE_HOME", home)
+        .env("USER", "tester")
+        .env_remove("GAGE_STORE")
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let mut text = String::from_utf8(output.stdout).unwrap();
+    text.push_str(&String::from_utf8(output.stderr).unwrap());
+    (output.status.code().unwrap(), text)
+}
+
+fn ok(home: &Path, args: &[&str]) -> String {
+    let (code, out) = run(home, args);
+    assert_eq!(code, 0, "gage {args:?}: {out}");
+    out
+}
+
+/// The output of a run that fails.
+fn refused(home: &Path, args: &[&str]) -> String {
+    let (code, out) = run(home, args);
+    assert_ne!(code, 0, "gage {args:?}: {out}");
+    out
+}
+
+/// The object refs the repository at `repository` holds, each with
+/// its commit.
+fn object_refs(repository: &Path) -> Vec<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args([
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/gage/1/object",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git for-each-ref");
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.lines().map(ToString::to_string).collect()
+}
+
+/// The ids of the objects the repository at `repository` holds.
+fn object_ids(repository: &Path) -> Vec<String> {
+    object_refs(repository)
+        .iter()
+        .map(|line| {
+            let name = line.split(' ').next().unwrap();
+            name.rsplit('/').next().unwrap().to_string()
+        })
+        .collect()
+}
+
+/// A Gage home under `root` with an empty store.
+fn site(root: &Path, name: &str) -> std::path::PathBuf {
+    let home = root.join(name);
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[site]\nname = \"tester@testhost\"\n",
+    )
+    .unwrap();
+    ok(&home, &["store", "init"]);
+    home
+}
+
+/// A Gage home under `root` whose store holds two issues.
+fn site_with_issues(root: &Path, name: &str) -> std::path::PathBuf {
+    let home = site(root, name);
+    for title in ["First issue", "Second issue"] {
+        ok(&home, &["issue", "add", "--title", title, "-y"]);
+    }
+    home
+}
+
+fn bare_repository(root: &Path, name: &str) -> String {
+    let path = root.join(name);
+    let status = Command::new("git")
+        .args(["init", "--quiet", "--bare"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git init {name}");
+    path.to_str().unwrap().to_string()
+}
+
+fn add_remote(home: &Path, name: &str, url: &str, role: Option<&str>) {
+    let mut args = vec!["remote", "add", name, url, "-y"];
+    if let Some(role) = role {
+        args.extend(["--role", role]);
+    }
+    ok(home, &args);
+}
+
+#[test]
+fn a_backup_remote_is_backed_up_to_and_refuses_the_other_transfers() {
+    let root = tempfile::tempdir().unwrap();
+    let home = site_with_issues(root.path(), "home");
+    let offsite = bare_repository(root.path(), "offsite.git");
+    add_remote(&home, "offsite", &offsite, Some("backup"));
+    let id = object_ids(&home.join("store.git")).remove(0);
+
+    let out = refused(&home, &["push", "offsite", &id, "-y"]);
+    assert!(
+        out.contains(
+            "gage push: offsite is a backup remote, which is sent the whole store; \
+             send it with gage backup offsite"
+        ),
+        "{out}"
+    );
+    assert!(object_refs(Path::new(&offsite)).is_empty());
+
+    ok(&home, &["backup", "--stored", "-y"]);
+    assert_eq!(
+        object_refs(Path::new(&offsite)),
+        object_refs(&home.join("store.git"))
+    );
+
+    for (args, reason) in [
+        (&["fetch", "offsite", "-y"][..], "which is not fetched"),
+        (&["fetch", "offsite", "--all", "-y"], "which is not fetched"),
+        (
+            &["merge", "offsite", "--all", "-y"],
+            "which is not merged from",
+        ),
+        (&["merge", "offsite", &id, "-y"], "which is not merged from"),
+        (
+            &["pull", "offsite", "--all", "-y"],
+            "which is not pulled from",
+        ),
+        (&["pull", "offsite", &id, "-y"], "which is not pulled from"),
+    ] {
+        let out = refused(&home, args);
+        let expected = format!(
+            "gage {}: offsite is a backup remote, {reason}; \
+             take back what it holds with gage restore offsite",
+            args[0]
+        );
+        assert!(out.contains(&expected), "gage {args:?}: {out}");
+    }
+
+    // The same repository given as a path has no role
+    ok(&home, &["push", &offsite, &id, "-y"]);
+    ok(&home, &["pull", &offsite, "--all", "-y"]);
+}
+
+#[test]
+fn a_restore_into_an_empty_store_takes_everything_a_backup_remote_holds() {
+    let root = tempfile::tempdir().unwrap();
+    let home = site_with_issues(root.path(), "home");
+    let offsite = bare_repository(root.path(), "offsite.git");
+    add_remote(&home, "offsite", &offsite, Some("backup"));
+    ok(&home, &["backup", "--stored", "-y"]);
+    let held = object_refs(&home.join("store.git"));
+    assert_eq!(held.len(), 2);
+
+    let fresh = site(root.path(), "fresh");
+    let out = refused(&fresh, &["restore", "-y"]);
+    assert!(
+        out.contains(
+            "gage restore: a backup remote is required; \
+             add one with gage remote add --role backup"
+        ),
+        "{out}"
+    );
+
+    add_remote(&fresh, "offsite", &offsite, Some("backup"));
+    let out = ok(&fresh, &["restore", "-y"]);
+    assert!(out.contains("Restored from offsite: 2 created"), "{out}");
+    assert_eq!(object_refs(&fresh.join("store.git")), held);
+    let listed = ok(&fresh, &["issue", "list"]);
+    assert!(
+        listed.contains("First issue") && listed.contains("Second issue"),
+        "{listed}"
+    );
+
+    let out = ok(&fresh, &["restore", "offsite", "-y"]);
+    assert!(out.contains("Restored from offsite: 2 up to date"), "{out}");
+
+    let spare = bare_repository(root.path(), "spare.git");
+    add_remote(&fresh, "spare", &spare, Some("backup"));
+    let out = refused(&fresh, &["restore", "-y"]);
+    assert!(
+        out.contains(
+            "gage restore: store has 2 backup remotes; \
+             name one to restore from: offsite, spare"
+        ),
+        "{out}"
+    );
+    ok(&fresh, &["restore", "offsite", "--theirs", "-y"]);
+}
+
+#[test]
+fn a_restore_takes_a_backup_remote_and_nothing_else() {
+    let root = tempfile::tempdir().unwrap();
+    let home = site(root.path(), "home");
+    let other = bare_repository(root.path(), "other.git");
+    add_remote(&home, "site", &other, Some("mirror"));
+    add_remote(&home, "up", &other, None);
+
+    let out = refused(&home, &["restore", "site", "-y"]);
+    assert!(
+        out.contains("gage restore: site is a mirror remote, which is not restored from"),
+        "{out}"
+    );
+    let out = refused(&home, &["restore", "up", "-y"]);
+    assert!(
+        out.contains("gage restore: remote up is not a backup remote"),
+        "{out}"
+    );
+    let out = refused(&home, &["restore", &other, "-y"]);
+    assert!(out.contains("is not a remote"), "{out}");
+
+    let out = refused(&home, &["backup", "site", "--stored", "-y"]);
+    assert!(
+        out.contains(
+            "gage backup: site is a mirror remote, which is read only; \
+             back up to a remote added with gage remote add --role backup"
+        ),
+        "{out}"
+    );
+    let out = refused(&home, &["backup", "up", "--stored", "-y"]);
+    assert!(
+        out.contains("gage backup: remote up is not a backup target"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_mirror_is_fetched_whole_merged_from_by_name_and_never_sent_to() {
+    let root = tempfile::tempdir().unwrap();
+    let theirs = site_with_issues(root.path(), "theirs");
+    let their_store = theirs.join("store.git");
+    let ids = object_ids(&their_store);
+    let home = site(root.path(), "home");
+    ok(&home, &["issue", "add", "--title", "Our issue", "-y"]);
+    let ours = object_ids(&home.join("store.git")).remove(0);
+    add_remote(&home, "site", their_store.to_str().unwrap(), Some("mirror"));
+
+    let out = refused(&home, &["fetch", "site", &ids[0], "-y"]);
+    assert!(
+        out.contains(
+            "gage fetch: site is a mirror remote, which is fetched whole; \
+             fetch it with gage fetch site and merge named objects with \
+             gage merge site <OBJECT>..."
+        ),
+        "{out}"
+    );
+    let out = ok(&home, &["fetch", "site", "--list"]);
+    assert!(out.contains("2 objects (2 new)"), "{out}");
+
+    let out = ok(&home, &["fetch", "site", "-y"]);
+    assert!(
+        out.contains("Fetched from site: 2 objects, 0 tags"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Merge into store with: gage merge site <OBJECT>..."),
+        "{out}"
+    );
+    ok(&home, &["fetch", "site", "--all", "-y"]);
+    assert_eq!(
+        object_ids(&home.join("store.git")),
+        std::slice::from_ref(&ours)
+    );
+
+    // What the fetch took is read apart from the store's own objects
+    let query = "select count(*) as n from issue";
+    let out = ok(&home, &["query", "--stored-remote", "site", query]);
+    assert!(out.contains('2'), "{out}");
+    let out = ok(&home, &["store", "status"]);
+    assert!(out.contains("(mirror)"), "{out}");
+
+    for args in [
+        &["merge", "site", "--all", "-y"][..],
+        &["merge", "site", "-y"],
+    ] {
+        let out = refused(&home, args);
+        assert!(
+            out.contains(
+                "gage merge: site is a mirror remote, which is merged from by named objects; \
+                 name objects to merge: gage merge site <OBJECT>..."
+            ),
+            "gage {args:?}: {out}"
+        );
+    }
+    assert_eq!(
+        object_ids(&home.join("store.git")),
+        std::slice::from_ref(&ours)
+    );
+
+    let out = ok(&home, &["merge", "site", &ids[0], "-y"]);
+    assert!(out.contains("Merged from site: 1 created"), "{out}");
+    let mut expected = vec![ours.clone(), ids[0].clone()];
+    expected.sort();
+    assert_eq!(object_ids(&home.join("store.git")), expected);
+
+    let out = refused(&home, &["push", "site", &ours, "-y"]);
+    assert!(
+        out.contains(
+            "gage push: site is a mirror remote, which is read only; \
+             push to a remote that has no role"
+        ),
+        "{out}"
+    );
+    for args in [
+        &["pull", "site", "--all", "-y"][..],
+        &["pull", "site", &ids[1], "-y"],
+    ] {
+        let out = refused(&home, args);
+        assert!(
+            out.contains("gage pull: site is a mirror remote, which is fetched whole"),
+            "gage {args:?}: {out}"
+        );
+    }
+    assert_eq!(object_ids(&their_store), ids);
+    assert_eq!(object_ids(&home.join("store.git")), expected);
+}
+
+#[test]
+fn a_role_is_set_listed_and_kept_apart_from_default_objects() {
+    let root = tempfile::tempdir().unwrap();
+    let home = site(root.path(), "home");
+    let url = bare_repository(root.path(), "other.git");
+
+    add_remote(&home, "offsite", &url, Some("backup"));
+    add_remote(&home, "site", &url, Some("mirror"));
+    add_remote(&home, "up", &url, None);
+    let listed = ok(&home, &["remote", "list"]);
+    assert!(listed.contains("Role"), "{listed}");
+    assert!(!listed.contains("Backup"), "{listed}");
+    let row = |name: &str| {
+        let line = listed.lines().find(|l| l.contains(&format!(" {name} ")));
+        line.unwrap_or_else(|| panic!("no row for {name}: {listed}"))
+            .to_string()
+    };
+    assert!(row("offsite").contains(" backup "), "{listed}");
+    assert!(row("site").contains(" mirror "), "{listed}");
+    assert!(!row("up").contains("backup") && !row("up").contains("mirror"));
+
+    let out = refused(&home, &["remote", "edit", "site", "--push", "work", "-y"]);
+    assert!(
+        out.contains("remote site is a mirror remote, which records no push default"),
+        "{out}"
+    );
+    let out = refused(
+        &home,
+        &[
+            "remote", "add", "new", &url, "--role", "backup", "--fetch", "x", "-y",
+        ],
+    );
+    assert!(
+        out.contains("remote new is a backup remote, which records no fetch default"),
+        "{out}"
+    );
+    assert!(!ok(&home, &["remote", "list"]).contains(" new "));
+
+    ok(&home, &["remote", "edit", "up", "--push", "work", "-y"]);
+    let out = refused(&home, &["remote", "edit", "up", "--role", "backup", "-y"]);
+    assert!(
+        out.contains(
+            "remote up records a push default, which a backup remote does not have; \
+             clear it first: gage remote edit up --no-push"
+        ),
+        "{out}"
+    );
+    ok(
+        &home,
+        &[
+            "remote",
+            "edit",
+            "up",
+            "--no-push",
+            "--role",
+            "backup",
+            "-y",
+        ],
+    );
+    ok(
+        &home,
+        &[
+            "remote",
+            "edit",
+            "up",
+            "--no-role",
+            "--fetch",
+            "theirs",
+            "-y",
+        ],
+    );
+    let listed = ok(&home, &["remote", "list"]);
+    let up = listed.lines().find(|l| l.contains(" up ")).unwrap();
+    assert!(up.contains("theirs") && !up.contains("backup"), "{listed}");
+
+    for gone in [
+        &["remote", "add", "x", &url, "--backup", "-y"][..],
+        &["remote", "edit", "up", "--no-backup", "-y"],
+        &["merge", "up", "--type", "issue", "-y"],
+        &["pull", "up", "--type", "issue", "-y"],
+    ] {
+        let out = refused(&home, gone);
+        assert!(out.contains("unexpected argument"), "gage {gone:?}: {out}");
+    }
+}

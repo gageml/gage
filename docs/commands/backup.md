@@ -7,15 +7,17 @@ description:
 
 The `gage backup` command backs up the store. It adds every session from each
 configured native source to the store, then sends every object, tag, and key to
-each remote added with `gage remote add --backup`. Restoring is
-[`gage pull`](/commands/pull).
+each remote added with `gage remote add --role backup`.
+[`gage restore`](/commands/restore) takes back what a backup remote holds.
 
 ```cli
 gage backup [OPTIONS] [REPOSITORY]...
 ```
 
 `REPOSITORY` is a backup remote, or any Git URL or path. More than one may be
-given. With none given, the store is backed up to every backup remote.
+given. With none given, the store is backed up to every backup remote. A
+remote that is a mirror or has no role is an error. See
+[Roles](/commands/remote#roles).
 
 The remotes are backed up one after another. The sources are read once, before
 the first remote. Each remote has its own preview, and a replacement or a

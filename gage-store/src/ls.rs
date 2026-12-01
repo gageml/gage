@@ -386,7 +386,7 @@ mod tests {
         assert!(kinds(&entries).iter().all(|k| *k == PathKind::Namespace));
 
         RemoteStore::from(&store)
-            .add("share", "/srv/share.git", false)
+            .add("share", "/srv/share.git", None)
             .unwrap();
         let entries = store.ls_paths(&[]).unwrap();
         assert_eq!(

@@ -50,6 +50,7 @@ description: Index of the Gage documentation
 - [fetch](/commands/fetch)
 - [merge](/commands/merge)
 - [backup](/commands/backup)
+- [restore](/commands/restore)
 - [store](/commands/store)
 - [index](/commands/index)
 - [mcp](/commands/mcp)

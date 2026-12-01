@@ -1120,7 +1120,7 @@ mod tests {
     /// tool not configured for one, are refused.
     #[tokio::test]
     async fn stored_remote_calls_read_the_fetched_objects_alone() {
-        use gage_store::{NoteInput, NoteStore, NoteValue, RemoteStore};
+        use gage_store::{NoteInput, NoteStore, NoteValue, RemoteRole, RemoteStore};
 
         let dir = tempfile::tempdir().unwrap();
         let cache_root = dir.path().join("cache");
@@ -1147,11 +1147,9 @@ mod tests {
         let store = note(&ours, "from the main store");
         let remotes = RemoteStore::from(&store);
         remotes
-            .add("acme", theirs.to_str().unwrap(), false)
+            .add("acme", theirs.to_str().unwrap(), Some(RemoteRole::Mirror))
             .unwrap();
-        remotes
-            .add("idle", theirs.to_str().unwrap(), false)
-            .unwrap();
+        remotes.add("idle", theirs.to_str().unwrap(), None).unwrap();
         drop(store);
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")

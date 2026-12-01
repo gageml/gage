@@ -7,9 +7,8 @@ description:
 
 The `gage merge` command merges objects that
 [`gage fetch`](/commands/fetch) fetched from a remote into the store. It
-merges the named objects and what they link, the objects of a type and what
-they link with `--type`, or everything fetched from the remote with `--all`,
-and reports what could not be merged. The remote is not
+merges the named objects and what they link, or everything fetched from the
+remote with `--all`, and reports what could not be merged. The remote is not
 contacted.
 
 ```cli
@@ -22,23 +21,17 @@ remote has them. With no objects, the command merges the objects the remote
 records as its fetch default. Pass `--all` to merge everything fetched from the
 remote. A remote that has not been fetched is an error that names `gage fetch`.
 
+A merge from a mirror takes named objects only. `--all`, and a merge with no
+object named, are errors for a mirror. A backup remote is not merged from, and
+naming one is an error. [`gage restore`](/commands/restore) takes back what it
+holds. See [Roles](/commands/remote#roles).
+
 | Option      | Description                                                        |
 | ----------- | ------------------------------------------------------------------ |
 | `-a, --all` | Merge every fetched object and tag. The merge previews the counts and asks to continue. |
-| `--type <TYPE>` | Merge every fetched object of a type and what it links (repeatable) |
 | `--ours`    | Keep the local side on conflict                                    |
 | `--theirs`  | Take the remote side on conflict                                   |
 | `-y, --yes` | Skip confirmation prompt                                           |
-
-`--type` takes one of `attachment`, `dataset`, `issue`, `note`, `scan`,
-`session`, or `share`. It selects every fetched object of that type, and
-everything those objects link is merged with them: an issue brings the notes it
-cites. The rest of the fetch is left unmerged. `--type` excludes named objects,
-`--all`, `--ours`, and `--theirs`.
-
-```cli
-gage merge acme --type issue
-```
 
 An object the store does not have is created. An object changed on one side
 alone takes the newer commit. An object changed on both sides is merged where
