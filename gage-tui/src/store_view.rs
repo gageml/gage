@@ -1208,6 +1208,7 @@ mod tests {
     fn initial_selection_is_centered_by_the_first_draw() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
         let notes = NoteStore::from(&store);
@@ -1254,6 +1255,7 @@ mod tests {
     fn tree_expands_lazily_and_shows_blob_text() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
         let note_id = NoteStore::from(&store)
@@ -1323,6 +1325,7 @@ mod tests {
                 "created",
                 "id",
                 "modified",
+                "site",
                 "type",
                 "value.txt"
             ]
@@ -1388,6 +1391,7 @@ mod tests {
     fn deleted_objects_in_deleted_view_with_tombstone_marker() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
         let notes = NoteStore::from(&store);
@@ -1549,6 +1553,7 @@ mod tests {
     fn tree_listing_scrolls_through_its_own_selection() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
         gage_store::SessionStore::from(&store)
@@ -1573,7 +1578,15 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["files.d", "attrs.json", "created", "id", "modified", "type"]
+            [
+                "files.d",
+                "attrs.json",
+                "created",
+                "id",
+                "modified",
+                "site",
+                "type"
+            ]
         );
         let files_row = state
             .tree
@@ -1611,6 +1624,7 @@ mod tests {
     fn tab_and_shift_tab_both_switch_panes() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let mut state =
             ViewState::new(Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap());
@@ -1642,6 +1656,7 @@ mod tests {
     }
 
     fn store_with_notes(path: &std::path::Path, names: &[&str]) -> (Store, Vec<String>) {
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(path).unwrap();
         let store = Store::open_with_cache_root(path, &path.with_file_name("cache")).unwrap();
         let notes = NoteStore::from(&store);

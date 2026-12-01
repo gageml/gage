@@ -402,7 +402,9 @@ async fn main() -> ExitCode {
     // default driver this build does not have, a source that is not
     // one, or a store outside its project can still be edited
     if !matches!(cli.command, Command::Config { .. } | Command::Native { .. })
-        && let Err(e) = source::configure_drivers().and_then(|()| source::configure_store())
+        && let Err(e) = source::configure_drivers()
+            .and_then(|()| source::configure_store())
+            .and_then(|()| source::configure_site())
     {
         return exit_code(Err(e));
     }

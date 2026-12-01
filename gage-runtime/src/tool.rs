@@ -1274,6 +1274,7 @@ mod tests {
     fn scan_ctx(tmp: &TempDir) -> ScanContext {
         let store = tmp.path().join("store.git");
         let cache_root = tmp.path().join("cache");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init_with_cache_root(&store, &cache_root).unwrap();
         let paths = ScanDirLayout::new(tmp.path());
         let mut ctx = ScanContext::new(

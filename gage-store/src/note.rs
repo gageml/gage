@@ -791,6 +791,7 @@ mod tests {
                 "created",
                 "id",
                 "modified",
+                "site",
                 "type",
                 "value.txt"
             ]
@@ -1053,6 +1054,7 @@ mod tests {
                 "created",
                 "id",
                 "modified",
+                "site",
                 "type",
                 "value.json"
             ]
@@ -1376,7 +1378,10 @@ mod tests {
 
         let listing = run(git_in(store.path(), ["ls-tree", "--name-only", &ref_path])).unwrap();
         let names: Vec<&str> = listing.lines().collect();
-        assert_eq!(names, vec!["created", "deleted", "id", "modified", "type"]);
+        assert_eq!(
+            names,
+            vec!["created", "deleted", "id", "modified", "site", "type"]
+        );
         assert_eq!(
             cat_file(&store, &format!("{ref_path}:created")),
             created_before
@@ -1704,6 +1709,7 @@ mod tests {
                 "created",
                 "id",
                 "modified",
+                "site",
                 "target.link",
                 "type",
                 "value.json"

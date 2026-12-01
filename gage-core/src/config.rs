@@ -169,6 +169,9 @@ pub struct Config {
     #[serde(default)]
     pub drivers: DriversConfig,
 
+    #[serde(default, skip_serializing_if = "SiteConfig::is_unnamed")]
+    pub site: SiteConfig,
+
     /// Names for native sources, one `name = "source"` entry each
     /// under `[native]`. A name is accepted wherever a source is and
     /// is read as its source, which is `SCHEME:PATH` or a scheme
@@ -491,6 +494,24 @@ impl Default for DriversConfig {
     }
 }
 
+/// The site: this Gage home, as the place an object is created. A
+/// site is one account's Gage on one machine, whichever store a
+/// command writes.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct SiteConfig {
+    /// The name every object created under this config records as
+    /// its site. `gage init` sets it to `user@hostname` when the
+    /// config names none. No object is created while it is unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl SiteConfig {
+    fn is_unnamed(&self) -> bool {
+        self.name.is_none()
+    }
+}
+
 /// `gage backup` settings.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct BackupConfig {
@@ -725,6 +746,31 @@ impl Config {
         }
         fs::write(path, text)?;
         Ok(true)
+    }
+
+    /// Name the site `name` in the config file at `path`, when the
+    /// file names none. The rest of the file's text stays as written,
+    /// and a file with no `[site]` table gains one at its end. A
+    /// missing file is created with that table alone. Returns whether
+    /// the file changed.
+    pub fn name_site(path: &Path, name: &str) -> io::Result<bool> {
+        edit_document(path, |doc| {
+            let table = doc
+                .entry("site")
+                .or_insert_with(toml_edit::table)
+                .as_table_like_mut()
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("{}: site is not a table", path.display()),
+                    )
+                })?;
+            if table.contains_key("name") {
+                return Ok(false);
+            }
+            table.insert("name", toml_edit::value(name));
+            Ok(true)
+        })
     }
 
     /// The default driver the config file at `path` names itself. A
@@ -1054,6 +1100,47 @@ mod tests {
         std::fs::write(&path, written).unwrap();
         assert!(!Config::name_default_driver(&path, "claude").unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+    }
+
+    #[test]
+    fn naming_the_site_adds_the_table_and_keeps_the_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let written = "# kept\n[backup]\nnative = [\"claude:\"]\n";
+        std::fs::write(&path, written).unwrap();
+        assert!(Config::name_site(&path, "ada@engine").unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{written}\n[site]\nname = \"ada@engine\"\n")
+        );
+        let config = Config::load_from(&path).unwrap();
+        assert_eq!(config.site.name.as_deref(), Some("ada@engine"));
+        assert_eq!(config.backup.native, ["claude:"]);
+    }
+
+    #[test]
+    fn naming_the_site_leaves_a_named_site_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let written = "[site]\nname = \"mine\"\n";
+        std::fs::write(&path, written).unwrap();
+        assert!(!Config::name_site(&path, "ada@engine").unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+    }
+
+    #[test]
+    fn naming_the_site_creates_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert!(Config::name_site(&path, "ada@engine").unwrap());
+        let config = Config::load_from(&path).unwrap();
+        assert_eq!(config.site.name.as_deref(), Some("ada@engine"));
+    }
+
+    #[test]
+    fn a_config_with_no_site_name_saves_no_site_table() {
+        let text = toml::to_string_pretty(&Config::default()).unwrap();
+        assert!(!text.contains("site"), "{text}");
     }
 
     #[test]

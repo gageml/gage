@@ -201,6 +201,15 @@ Gage publishes these scanners.
     </td>
   </tr>
   <tr>
+    <td>
+      <a href="/scanners/claude-best-practices"><code>claude-best-practices</code></a>
+    </td>
+    <td>
+      Claude Code configuration in your projects that departs from the
+      practices in Claude Code's documentation
+    </td>
+  </tr>
+  <tr>
     <td><a href="/scanners/findings"><code>findings</code></a></td>
     <td>
       Underlying problems that show up across findings from other scanners,

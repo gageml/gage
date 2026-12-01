@@ -985,6 +985,7 @@ mod tests {
     async fn publish_calls_run_on_an_external_scoped_context() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Arc::new(std::sync::Mutex::new(
             gage_store::Store::open_with_cache_root(&path, &dir.path().join("cache")).unwrap(),
@@ -1124,6 +1125,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache_root = dir.path().join("cache");
         let note = |path: &Path, value: &str| {
+            gage_store::set_site("tester@testhost").unwrap();
             gage_store::init(path).unwrap();
             let store = Store::open_with_cache_root(path, &cache_root).unwrap();
             NoteStore::from(&store)

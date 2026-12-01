@@ -176,6 +176,10 @@ const SIDEBAR: SidebarItem[] = [
     collapsed: true,
     items: [
       { text: "checks", link: "/scanners/checks" },
+      {
+        text: "claude-best-practices",
+        link: "/scanners/claude-best-practices",
+      },
       { text: "code-review", link: "/scanners/code-review" },
       {
         text: "eval-annotation",

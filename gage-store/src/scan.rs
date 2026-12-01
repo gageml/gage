@@ -1433,6 +1433,7 @@ mod tests {
                 "scanners/local/hello/sourcecode.d",
                 "scanners/local/hello/sourcecode.d/..%2Fshared%2Fdoc.md",
                 "scanners/local/hello/sourcecode.d/hello.rn",
+                "site",
                 "tasks",
                 "tasks/local",
                 "tasks/local/hello",
@@ -1738,7 +1739,10 @@ mod tests {
             .into_iter()
             .map(|e| e.name)
             .collect();
-        assert_eq!(paths, ["attrs.json", "created", "id", "modified", "type"]);
+        assert_eq!(
+            paths,
+            ["attrs.json", "created", "id", "modified", "site", "type"]
+        );
         assert!(scans.get(&id).unwrap().content.tasks.is_empty());
     }
 

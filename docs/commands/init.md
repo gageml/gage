@@ -58,6 +58,13 @@ it again asks nothing. When the file names none:
 names. The driver's agent must be installed. It need not be one of the drivers
 this run sets up.
 
+## Site
+
+`gage init` names the site when the config file names none. The name is
+`user@hostname`, and it is written as the `site.name` setting. A name the file
+already sets is left as it is. Every object Gage creates records the name; see
+[Site](/commands/config#site).
+
 ## Scanners
 
 When no scanner is installed, `gage init` installs every scanner in the `gage`

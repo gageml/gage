@@ -2102,6 +2102,7 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
         let shares = ShareStore::from(&store);
@@ -2134,6 +2135,7 @@ mod tests {
     async fn share_listing_filters_to_members_before_paging() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
         let claude_root = tmp.path().join("claude");
@@ -2283,6 +2285,7 @@ mod tests {
     async fn stored_listing_resolves_project_against_the_store() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
         let claude_root = tmp.path().join("claude");
@@ -2323,6 +2326,7 @@ mod tests {
     async fn stored_listing_orders_by_and_shows_last_activity() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
         let claude_root = tmp.path().join("claude");
@@ -2372,6 +2376,7 @@ mod tests {
     fn add_outro_names_the_one_session_id_and_outcome() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
         let placed = |outcome| PlacedSession {

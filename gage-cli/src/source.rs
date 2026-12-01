@@ -74,6 +74,22 @@ pub fn configure_store() -> Result<(), CliError> {
         .map_err(CliError::from)
 }
 
+/// Name the site objects are created at, from `site.name` of the
+/// user config. A config that names none is not an error here: every
+/// command that creates no object runs without one, and a create is
+/// refused with how to name it. A name the store cannot record is the
+/// error.
+pub fn configure_site() -> Result<(), CliError> {
+    let path = display_user_config_path();
+    let config = Config::load_user().with_context(|| format!("reading {path}"))?;
+    let Some(name) = config.site.name else {
+        return Ok(());
+    };
+    gage_store::set_site(&name)
+        .with_context(|| format!("{path}: site.name"))
+        .map_err(CliError::from)
+}
+
 /// The store of the nearest project that names one, walking up from
 /// the current directory.
 pub fn project_store_here() -> anyhow::Result<Option<ProjectStore>> {

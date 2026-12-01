@@ -126,6 +126,10 @@ pub enum StoreError {
     /// A session a share refuses: its publish did not apply a filter
     /// the share requires at an accepted version
     ShareMembership { session: String, reason: String },
+    /// An object was to be created and no site is named
+    SiteUnnamed,
+    /// A site name an object cannot record: the name and the reason
+    SiteName { name: String, reason: String },
 }
 
 impl fmt::Display for StoreError {
@@ -290,6 +294,14 @@ impl fmt::Display for StoreError {
             StoreError::ShareMembership { session, reason } => {
                 write!(f, "session {session} cannot join share: {reason}")
             }
+            StoreError::SiteUnnamed => write!(
+                f,
+                "config names no site, which every new object records; run `gage init` to \
+                 name it, or set name under [site] with `gage config edit`"
+            ),
+            StoreError::SiteName { name, reason } => {
+                write!(f, "site name {name:?} {reason}")
+            }
         }
     }
 }
@@ -343,7 +355,9 @@ impl std::error::Error for StoreError {
             | StoreError::PathNotFound(_)
             | StoreError::PathAmbiguous { .. }
             | StoreError::FilterSpec(_)
-            | StoreError::ShareMembership { .. } => None,
+            | StoreError::ShareMembership { .. }
+            | StoreError::SiteUnnamed
+            | StoreError::SiteName { .. } => None,
         }
     }
 }

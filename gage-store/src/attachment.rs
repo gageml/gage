@@ -1491,6 +1491,7 @@ mod tests {
                 "files.d/settings.json",
                 "id",
                 "modified",
+                "site",
                 "type"
             ]
         );

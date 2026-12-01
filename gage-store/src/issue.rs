@@ -1444,6 +1444,7 @@ mod tests {
                 "description.txt",
                 "id",
                 "modified",
+                "site",
                 "type"
             ]
         );
@@ -2137,6 +2138,7 @@ mod tests {
                 "evidence.link".to_string(),
                 "id".to_string(),
                 "modified".to_string(),
+                "site".to_string(),
                 "type".to_string(),
             ]
         );

@@ -532,6 +532,7 @@ pub mod tests {
     /// A fresh store named `name` under `dir`
     pub fn open_store(dir: &Path, name: &str) -> Store {
         let path = dir.join(format!("{name}.git"));
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         Store::open_with_cache_root(&path, &dir.join(format!("{name}-cache"))).unwrap()
     }

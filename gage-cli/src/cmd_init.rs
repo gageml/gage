@@ -1,3 +1,5 @@
+use std::env;
+use std::ffi::OsStr;
 use std::sync::Arc;
 
 use clap::Args;
@@ -72,7 +74,17 @@ fn install_dialog(args: &InitArgs) -> Result<DialogResult, DialogError> {
     )
     .map_err(DialogError::Failed)?;
 
+    let named_site = Config::load_from(&config_path)
+        .map_err(|e| DialogError::Other(anyhow::anyhow!("reading config: {e}")))?
+        .site
+        .name;
+    let site = match &named_site {
+        Some(name) => name.clone(),
+        None => default_site_name().map_err(DialogError::Failed)?,
+    };
+
     cli::log::step("Gage store")?;
+    dialog::step_value("Site", &site)?;
     dialog::step_list(
         "Plugin (MCP server + skills)",
         plan.drivers.iter().map(|name| harness_of(&registry, name)),
@@ -110,6 +122,10 @@ fn install_dialog(args: &InitArgs) -> Result<DialogResult, DialogError> {
         Config::set_default_driver(&config_path, &name)
             .map_err(|e| DialogError::Other(anyhow::anyhow!("writing config: {e}")))?;
     }
+    if named_site.is_none() {
+        Config::name_site(&config_path, &site)
+            .map_err(|e| DialogError::Other(anyhow::anyhow!("writing config: {e}")))?;
+    }
 
     let gage_bin = std::env::current_exe()?;
     let gage_bin_str = gage_bin.to_str().ok_or_else(|| {
@@ -143,6 +159,28 @@ fn install_dialog(args: &InitArgs) -> Result<DialogResult, DialogError> {
     }
 
     Ok(DialogResult::from("Initialized Gage"))
+}
+
+/// The name an init gives the site when config names none: the
+/// account and the machine, as `user@hostname`. The error is the
+/// message for the user.
+fn default_site_name() -> Result<String, String> {
+    let user = env::var_os("USER").or_else(|| env::var_os("USERNAME"));
+    site_name_of(user.as_deref(), &gethostname::gethostname()).ok_or_else(|| {
+        "Config names no site and the default, user@hostname, cannot be read from this \
+         system. Set name under [site] with `gage config edit` and run `gage init` again."
+            .to_string()
+    })
+}
+
+/// `user@hostname`, when both are known.
+fn site_name_of(user: Option<&OsStr>, hostname: &OsStr) -> Option<String> {
+    let user = user?.to_string_lossy();
+    let hostname = hostname.to_string_lossy();
+    if user.is_empty() || hostname.is_empty() {
+        return None;
+    }
+    Some(format!("{user}@{hostname}"))
 }
 
 /// Decide whether an init installs scanners. It does when none is
@@ -429,6 +467,16 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn the_default_site_name_is_the_account_at_the_machine() {
+        let name =
+            |user: Option<&str>, host: &str| site_name_of(user.map(OsStr::new), OsStr::new(host));
+        assert_eq!(name(Some("ada"), "engine").as_deref(), Some("ada@engine"));
+        assert_eq!(name(None, "engine"), None);
+        assert_eq!(name(Some(""), "engine"), None);
+        assert_eq!(name(Some("ada"), ""), None);
+    }
 
     #[test]
     fn scanners_are_installed_when_none_is_unless_left_out() {

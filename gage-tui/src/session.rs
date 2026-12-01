@@ -937,6 +937,7 @@ pub(crate) mod tests {
         std::fs::write(project_dir.join(format!("{native_id}.jsonl")), content).unwrap();
         let store_root = tempfile::tempdir().unwrap();
         let path = store_root.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &store_root.path().join("cache")).unwrap();
         let cache_root = store_root.path().join("cache");
@@ -973,6 +974,7 @@ pub(crate) mod tests {
         std::fs::write(day.join(file), rollout).unwrap();
         let store_root = tempfile::tempdir().unwrap();
         let path = store_root.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let cache_root = store_root.path().join("cache");
         let store = Store::open_with_cache_root(&path, &cache_root).unwrap();

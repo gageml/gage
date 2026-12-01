@@ -42,6 +42,7 @@ fn a_shorter_migration_updates_the_stored_session() {
     fs::create_dir_all(&dir).unwrap();
     let file = dir.join(FILE_NAME);
     let store_path = work.path().join("store.git");
+    gage_store::set_site("tester@testhost").unwrap();
     gage_store::init_with_cache_root(&store_path, &work.path().join("cache")).unwrap();
     let store = Store::open_with_cache_root(&store_path, &work.path().join("cache")).unwrap();
     assert!(AFTER.lines().count() < BEFORE.lines().count());
