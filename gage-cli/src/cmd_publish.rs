@@ -2259,6 +2259,7 @@ mod tests {
     async fn a_batch_publish_is_idempotent_and_places_sessions_in_the_share() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
         let claude_root = tmp.path().join("claude");

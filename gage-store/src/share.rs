@@ -1213,7 +1213,10 @@ mod tests {
 
         let plain = shares.create(&ShareAttrs::default(), &[]).unwrap();
         let plain_sha = rev_parse(&store, &plain);
-        assert_eq!(names(&plain_sha), ["created", "id", "modified", "type"]);
+        assert_eq!(
+            names(&plain_sha),
+            ["created", "id", "modified", "site", "type"]
+        );
         assert_eq!(cat_file(&format!("{plain_sha}:type")), "gage::share 1\n");
 
         let o = native(&store, "o");
@@ -1239,6 +1242,7 @@ mod tests {
                 "id",
                 "modified",
                 "sessions.link",
+                "site",
                 "type"
             ]
         );

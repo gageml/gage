@@ -78,6 +78,7 @@ pub fn run(
 ) -> Result<Results, String> {
     let store_path = home.join("store.git");
     let cache_root = home.join("cache");
+    gage_store::set_site("gage-bench").map_err(|e| e.to_string())?;
     gage_store::init_with_cache_root(&store_path, &cache_root).map_err(|e| e.to_string())?;
     // A store runs `git gc --auto` when a writing handle closes. Off
     // here: a background collection would run under the timed reads,

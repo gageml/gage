@@ -72,6 +72,7 @@ pub fn run(
         std::env::set_var("GAGE_HOME", &home);
     }
     let store_path = home.join("store.git");
+    gage_store::set_site("gage-bench").map_err(|e| e.to_string())?;
     gage_store::init(&store_path).map_err(|e| e.to_string())?;
     // A store runs `git gc --auto` when a writing handle closes. Off
     // here so a background collection never runs under a timed read.

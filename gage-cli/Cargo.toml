@@ -41,6 +41,7 @@ rand = "0.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 toml.workspace = true
+gethostname = "1.1.0"
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -4,7 +4,8 @@
 //! An object is a commit under `refs/gage/<generation>/object/<id>`
 //! (see [`crate::refs`]). Its tree
 //! carries the marker files `type` (`gage::<name> <version>`), `id`,
-//! `created`, `modified`, and, on a tombstone, `deleted`; an edit adds
+//! `created`, `modified`, `site` (the name of the site that created the
+//! object), and, on a tombstone, `deleted`; an edit adds
 //! `first-parent` holding the previous version's SHA. Type-specific content
 //! is `attrs.json`, blob-valued attribute files (`value.txt`), link
 //! files (`*.link`, one commit SHA per line), and opaque subtrees
@@ -74,6 +75,11 @@ pub struct ObjectHeader {
     /// SHA from the `first-parent` blob, when present. Absent for new
     /// objects and redactions.
     pub first_parent: Option<String>,
+    /// Contents of the `site` blob: the name of the site that created
+    /// the object. Absent on an object created before sites were
+    /// recorded, and on one a build that does not know the marker
+    /// deleted or replaced.
+    pub site: Option<String>,
 }
 
 impl ObjectHeader {
@@ -123,13 +129,20 @@ struct TreeEntryRef {
 /// a scan directory, which apply reads as the commit to replace.
 pub(crate) const FIRST_PARENT_FILE: &str = "first-parent";
 
-const MARKERS: [&str; 6] = [
+/// Marker blob naming the site that created the object. It is
+/// written at creation and every later commit of the object copies it,
+/// so it says where the object was created wherever the object is
+/// edited, merged, or held.
+const SITE_FILE: &str = "site";
+
+const MARKERS: [&str; 7] = [
     "type",
     "id",
     "created",
     "modified",
     "deleted",
     FIRST_PARENT_FILE,
+    SITE_FILE,
 ];
 
 /// Outcome of [`Store::edit`].
@@ -300,11 +313,13 @@ impl Store {
         tree: &ObjectTree,
         message: &str,
     ) -> Result<String, StoreError> {
+        let site = self.site()?;
         let path = self.path();
         let now = now_ms();
         let type_sha = write_blob(path, format!("{object_type} {version}\n").as_bytes())?;
         let id_sha = write_blob(path, format!("{id}\n").as_bytes())?;
         let stamp_sha = write_blob(path, format!("{now}\n").as_bytes())?;
+        let site_sha = write_blob(path, format!("{site}\n").as_bytes())?;
 
         let content = write_content(path, tree)?;
         let mut entries = content.entries;
@@ -312,6 +327,7 @@ impl Store {
         entries.insert("id".to_string(), blob_entry(&id_sha));
         entries.insert("created".to_string(), blob_entry(&stamp_sha));
         entries.insert("modified".to_string(), blob_entry(&stamp_sha));
+        entries.insert(SITE_FILE.to_string(), blob_entry(&site_sha));
         let tree_sha = mktree(path, &tree_lines(&entries))?;
 
         let key = plan_key_ref(self, None, object_type, id, Some(tree))?;
@@ -329,6 +345,7 @@ impl Store {
                 modified_ms: Some(now),
                 deleted_ms: None,
                 first_parent: None,
+                site: Some(site.to_string()),
             },
             tree: tree.clone(),
             entries,
@@ -371,6 +388,7 @@ impl Store {
         entries.insert("created".to_string(), current.marker("created")?);
         entries.insert("modified".to_string(), blob_entry(&modified_sha));
         entries.insert(FIRST_PARENT_FILE.to_string(), blob_entry(&parent_sha));
+        current.copy_site(&mut entries);
         let tree_sha = mktree(path, &tree_lines(&entries))?;
 
         let key = plan_key_ref(
@@ -434,6 +452,7 @@ impl Store {
         entries.insert("created".to_string(), onto.marker("created")?);
         entries.insert("modified".to_string(), blob_entry(&modified_sha));
         entries.insert(FIRST_PARENT_FILE.to_string(), blob_entry(&parent_sha));
+        onto.copy_site(&mut entries);
         let tree_sha = mktree(path, &tree_lines(&entries))?;
         let key = plan_key_ref(
             self,
@@ -501,7 +520,7 @@ impl Store {
     }
 
     /// Delete `current` by writing a parentless tombstone: `type`,
-    /// `id`, `created`, and `modified` = `deleted` = now. Content,
+    /// `id`, `created`, `site`, and `modified` = `deleted` = now. Content,
     /// `first-parent`, and link files are dropped, so prior commits become
     /// unreachable from the ref. Returns the tombstone's SHA.
     pub(crate) fn delete(&self, current: &Object, message: &str) -> Result<String, StoreError> {
@@ -517,6 +536,7 @@ impl Store {
         entries.insert("created".to_string(), current.marker("created")?);
         entries.insert("modified".to_string(), blob_entry(&stamp_sha));
         entries.insert("deleted".to_string(), blob_entry(&stamp_sha));
+        current.copy_site(&mut entries);
         let tree_sha = mktree(path, &tree_lines(&entries))?;
         let key = plan_key_ref(
             self,
@@ -602,6 +622,7 @@ impl Store {
         entries.insert("id".to_string(), current.marker("id")?);
         entries.insert("created".to_string(), current.marker("created")?);
         entries.insert("modified".to_string(), blob_entry(&modified_sha));
+        current.copy_site(&mut entries);
         let tree_sha = mktree(path, &tree_lines(&entries))?;
 
         let key = plan_key_ref(
@@ -774,6 +795,9 @@ impl Store {
             Some(text) => Some(parse_sha(text.trim(), "first-parent blob", commit)?),
             None => None,
         };
+        let site = self
+            .read_marker(commit, entries, SITE_FILE)?
+            .map(|text| text.trim_end_matches('\n').to_string());
         Ok(ObjectHeader {
             object_type,
             version,
@@ -782,6 +806,7 @@ impl Store {
             modified_ms,
             deleted_ms,
             first_parent,
+            site,
         })
     }
 
@@ -1218,6 +1243,7 @@ impl Object {
                 modified_ms: None,
                 deleted_ms: None,
                 first_parent: None,
+                site: None,
             },
             tree: ObjectTree {
                 attrs: Some(attrs),
@@ -1233,6 +1259,15 @@ impl Object {
             .get(name)
             .cloned()
             .ok_or_else(|| StoreError::Parse(format!("missing {name} blob at {}", self.commit_sha)))
+    }
+
+    /// Give `entries` this commit's `site` marker, when it has one. A
+    /// commit that follows another of the same object carries the site
+    /// the object was created at and never the site that writes it.
+    fn copy_site(&self, entries: &mut BTreeMap<String, TreeEntryRef>) {
+        if let Some(site) = self.entries.get(SITE_FILE) {
+            entries.insert(SITE_FILE.to_string(), site.clone());
+        }
     }
 }
 
@@ -1744,6 +1779,7 @@ mod tests {
                 "created",
                 "id",
                 "modified",
+                "site",
                 "things.link",
                 "type"
             ]
@@ -1877,7 +1913,7 @@ mod tests {
         assert!(commit_parents(&store, &tomb).is_empty());
         assert_eq!(
             tree_names(&store, &tomb),
-            vec!["created", "deleted", "id", "modified", "type"]
+            vec!["created", "deleted", "id", "modified", "site", "type"]
         );
         assert_eq!(
             cat(&store, &format!("{tomb}:created")),
@@ -1985,6 +2021,7 @@ mod tests {
                 "created",
                 "id",
                 "modified",
+                "site",
                 "type"
             ]
         );
@@ -2371,5 +2408,119 @@ mod tests {
         store.delete_object(&id).unwrap();
         let (_, tomb) = store.resolve_id(&id).unwrap();
         assert_eq!(cat(&store, &format!("{tomb}:type")), "gage::note 0\n");
+    }
+
+    /// The commit of `id` rewritten with no `site` entry, as a build
+    /// from before sites were recorded wrote it.
+    fn without_site(store: &Store, id: &str) -> String {
+        let tip = store.rev_parse(&object_ref(id)).unwrap().unwrap();
+        let entries: Vec<(String, String, String)> = store
+            .list_tree(&tip)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.name != SITE_FILE)
+            .map(|e| (e.mode, e.sha, e.name))
+            .collect();
+        let inputs: Vec<TreeInput<'_>> = entries
+            .iter()
+            .map(|(mode, sha, name)| TreeInput { mode, sha, name })
+            .collect();
+        let tree = mktree(store.path(), &inputs).unwrap();
+        let commit = commit_tree(store.path(), &tree, "no site", &[]).unwrap();
+        run(git_in(
+            store.path(),
+            ["update-ref", &object_ref(id), &commit],
+        ))
+        .unwrap();
+        commit
+    }
+
+    fn body(text: &str) -> ObjectTree {
+        let mut tree = ObjectTree::default();
+        tree.blobs.insert("body.txt".into(), text.into());
+        tree
+    }
+
+    #[test]
+    fn create_records_the_site_and_no_later_commit_changes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut store, _fsck) = open_store(tmp.path());
+        store.set_site_for_test(Some("ada@engine"));
+        let first = store
+            .create("gage::test", "1", "abc", &body("one"), "test")
+            .unwrap();
+        assert_eq!(cat(&store, &format!("{first}:site")), "ada@engine\n");
+        let created = store.read_object(&first).unwrap();
+        assert_eq!(created.header.site.as_deref(), Some("ada@engine"));
+        assert_eq!(created.tree, body("one"), "the marker is not content");
+
+        // Every write that follows is made at another site
+        store.set_site_for_test(Some("grace@harbor"));
+        let EditOutcome::Written(edited) = store.edit(&created, &body("two"), "test").unwrap()
+        else {
+            panic!("the content changed");
+        };
+        let edited = store.read_object(&edited).unwrap();
+        assert_eq!(edited.header.site.as_deref(), Some("ada@engine"));
+
+        let onto = store
+            .edit_onto(&created, &body("three"), "test", &edited.commit_sha)
+            .unwrap();
+        let onto = store.read_object(&onto).unwrap();
+        assert_eq!(onto.header.site.as_deref(), Some("ada@engine"));
+
+        let replaced = store.replace(&onto, &body("four"), "test").unwrap();
+        let replaced = store.read_object(&replaced).unwrap();
+        assert_eq!(replaced.header.site.as_deref(), Some("ada@engine"));
+
+        let tomb = store.delete(&replaced, "test").unwrap();
+        let tomb = store.read_object(&tomb).unwrap();
+        assert_eq!(tomb.header.site.as_deref(), Some("ada@engine"));
+
+        let revived = store.resurrect(&tomb, &body("five"), "test").unwrap();
+        assert_eq!(cat(&store, &format!("{revived}:site")), "ada@engine\n");
+    }
+
+    #[test]
+    fn create_is_refused_while_no_site_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut store, _fsck) = open_store(tmp.path());
+        store.set_site_for_test(None);
+        let err = store
+            .create("gage::test", "1", "abc", &body("one"), "test")
+            .unwrap_err();
+        assert!(matches!(err, StoreError::SiteUnnamed), "{err}");
+        assert!(err.to_string().contains("gage init"), "{err}");
+        assert!(store.rev_parse(&object_ref("abc")).unwrap().is_none());
+    }
+
+    /// An object from before sites were recorded has none, and a
+    /// site with none named still edits and deletes it: only a create
+    /// needs the name.
+    #[test]
+    fn an_object_with_no_site_reads_as_none_and_gains_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut store, _fsck) = open_store(tmp.path());
+        store
+            .create("gage::test", "1", "abc", &body("one"), "test")
+            .unwrap();
+        let old = without_site(&store, "abc");
+        store.set_site_for_test(None);
+        let current = store.read_object(&old).unwrap();
+        assert_eq!(current.header.site, None);
+
+        let EditOutcome::Written(edited) = store.edit(&current, &body("two"), "test").unwrap()
+        else {
+            panic!("the content changed");
+        };
+        assert!(!tree_names(&store, &edited).contains(&"site".to_string()));
+        let edited = store.read_object(&edited).unwrap();
+        assert_eq!(edited.header.site, None);
+
+        let tomb = store.delete(&edited, "test").unwrap();
+        assert_eq!(
+            tree_names(&store, &tomb),
+            vec!["created", "deleted", "id", "modified", "type"]
+        );
     }
 }

@@ -81,6 +81,7 @@ is created with default values before the editor opens.
 | `backup.native`                  | `[]`           | Session sources whose sessions `gage backup` adds to the store before each backup. Each entry is `SCHEME:PATH`, a scheme alone, or a name set under `native`. `gage backup --native` replaces the list for one run. |
 | `drivers.default`                | `"claude"`     | Driver that a scanner agent model with no scheme goes to, and driver whose default directory a command reads when it names no session source and `native.default` is not set. `gage init` writes it when the config file does not set it, and `gage init --default` replaces it. |
 | `drivers.<driver>.models.<size>` | driver default | Model that a driver uses for a model size. `<size>` is `small`, `medium`, or `large`. Scanner agents and `gage resolve` and `gage publish` sessions that name a size run on this model. |
+| `site.name`                      | not set        | Name of the site: this Gage setup, as the place an object is created. See [Site](#site).                                                                                               |
 | `native.default`                 | not set        | Session source that a command reads when it names none. See [Default session source](#default-session-source).                                                                          |
 | `native.<name>`                  | not set        | Session source that `<name>` stands for wherever a session source is given. See [Native source names](#native-source-names).                                                           |
 
@@ -119,6 +120,30 @@ large = "anthropic/claude-opus-5-5"
 
 `gage status` and the check a scan makes before it starts ask Pi whether it is
 signed in to the provider of the `medium` model.
+
+### Site
+
+A site is one Gage setup: one account's Gage on one machine, with its config
+file. Every object Gage creates records the name of the site that created it,
+in a `site` file of the object. The name stays with the object when it is
+edited, pushed, fetched, or merged, so it says where the object was created
+wherever the object is held.
+
+```toml
+[site]
+name = "ada@engine"
+```
+
+`gage init` writes the name as `user@hostname` when the config file does not
+set one. Any one line of text is accepted.
+
+A command that creates an object fails when the config file sets no name, and
+the error says to run `gage init`. A command that creates nothing runs without
+one. An object created before sites were recorded has no site.
+
+The site is the one the config file names, whichever store a command writes: a
+[project store](#project-config) and a store that `GAGE_STORE` names record the
+same site as the store under the Gage home.
 
 ### Native source names
 

@@ -50,6 +50,7 @@ async fn external_scope_serves_session_directories_in_the_session_tables() {
     std::fs::write(project_dir.join(format!("{native_id}.jsonl")), SESSION).unwrap();
 
     let store_path = home.path().join("store.git");
+    gage_store::set_site("tester@testhost").unwrap();
     gage_store::init(&store_path).unwrap();
     let store = Store::open_with_cache_root(&store_path, &home.path().join("cache")).unwrap();
 

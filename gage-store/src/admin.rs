@@ -77,6 +77,61 @@ pub fn set_project_store(path: PathBuf) -> Result<(), PathBuf> {
     }
 }
 
+/// The site this process creates objects at, once named
+static SITE: OnceLock<String> = OnceLock::new();
+
+/// Name the site of this process: what each store opened afterwards
+/// writes as the `site` marker of an object it creates. A name is one
+/// line with something on it, because the marker is. The name is
+/// fixed once set, and naming a different one afterwards is refused.
+pub fn set_site(name: &str) -> Result<(), StoreError> {
+    check_site_name(name)?;
+    let set = SITE.get_or_init(|| name.to_string());
+    if set == name {
+        Ok(())
+    } else {
+        Err(StoreError::SiteName {
+            name: name.to_string(),
+            reason: format!("is not the site already named, {set:?}"),
+        })
+    }
+}
+
+/// Refuse a site name the `site` marker cannot hold.
+pub fn check_site_name(name: &str) -> Result<(), StoreError> {
+    let reason = if name.trim().is_empty() {
+        "is empty"
+    } else if name.contains(['\n', '\r']) {
+        "has a line break"
+    } else {
+        return Ok(());
+    };
+    Err(StoreError::SiteName {
+        name: name.to_string(),
+        reason: reason.to_string(),
+    })
+}
+
+/// The site a store opened now creates objects at: the one
+/// [`set_site`] named, none when the process named none. The crate's
+/// own tests name none and create objects at [`TEST_SITE`].
+pub(crate) fn process_site() -> Option<String> {
+    SITE.get().cloned().or_else(unnamed_site)
+}
+
+#[cfg(not(test))]
+fn unnamed_site() -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+fn unnamed_site() -> Option<String> {
+    Some(TEST_SITE.to_string())
+}
+
+#[cfg(test)]
+pub(crate) const TEST_SITE: &str = "tester@testhost";
+
 /// What selected the store [`store_path`] returns
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreOrigin {
@@ -516,6 +571,22 @@ mod tests {
         PublishAttrs, SessionAttrsRecord, SessionStore, ShareAttrs, ShareStore,
         published_session_id,
     };
+
+    #[test]
+    fn a_site_name_is_one_line_with_something_on_it() {
+        for name in ["ada@engine", "Ada at the engine", " padded "] {
+            check_site_name(name).unwrap();
+        }
+        for (name, reason) in [
+            ("", "is empty"),
+            ("  ", "is empty"),
+            ("ada\nengine", "has a line break"),
+            ("ada@engine\r", "has a line break"),
+        ] {
+            let err = check_site_name(name).unwrap_err();
+            assert!(err.to_string().ends_with(reason), "{err}");
+        }
+    }
 
     #[test]
     fn store_path_is_gage_store_then_the_project_store_then_under_the_home() {

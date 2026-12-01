@@ -1131,6 +1131,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let claude_root = tmp.path().join("claude");
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
         let picked = add_stored(&store, &claude_root, "11111111-2222-3333-4444-555555555555");

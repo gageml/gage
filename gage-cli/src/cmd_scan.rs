@@ -2416,6 +2416,7 @@ mod tests {
         let cache = tmp.path().join("cache");
         let claude_root = tmp.path().join("claude");
         let theirs = tmp.path().join("theirs.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&theirs).unwrap();
         let fetched = add_stored(
             &Store::open_with_cache_root(&theirs, &cache).unwrap(),
@@ -2423,6 +2424,7 @@ mod tests {
             "11111111-2222-3333-4444-555555555555",
         );
         let ours = tmp.path().join("ours.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&ours).unwrap();
         let store = Store::open_with_cache_root(&ours, &cache).unwrap();
         let own = add_stored(&store, &claude_root, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
@@ -2525,6 +2527,7 @@ mod tests {
     async fn list_rows_show_each_scans_agent_cost() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
         let ids: Vec<String> = (0..4).map(|_| new_uuid()).collect();
@@ -2579,6 +2582,7 @@ mod tests {
     async fn the_view_model_of_a_stored_scan_has_its_tasks_agents_and_cost() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&path).unwrap();
         let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
         let id = new_uuid();

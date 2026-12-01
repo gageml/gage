@@ -37,6 +37,7 @@ fn fixture() -> Fixture {
     fs::write(project_dir.join(format!("{native_id}.jsonl")), SESSION).unwrap();
 
     let store_path = home.path().join("store.git");
+    gage_store::set_site("tester@testhost").unwrap();
     gage_store::init(&store_path).unwrap();
     let store = Store::open_with_cache_root(&store_path, &home.path().join("cache")).unwrap();
     let spec = format!("claude:{}", claude.path().display());

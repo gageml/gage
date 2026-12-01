@@ -20,7 +20,7 @@ use gage_core::cache::{
 use gage_core::config::default_cache_root;
 
 use crate::StoreError;
-use crate::admin::{STORE_VERSION, exists, migrate, ref_generations, refresh_hooks};
+use crate::admin::{STORE_VERSION, exists, migrate, process_site, ref_generations, refresh_hooks};
 use crate::git::{CatFile, CatFileCell, git_cmd, git_in, run};
 use crate::index::ObjectIndex;
 use crate::refs::RefRoot;
@@ -85,6 +85,9 @@ pub struct Store {
     /// unstamped one is a guest, a repository of someone else's that
     /// Gage reads and writes under `refs/gage/` only.
     owned: bool,
+    /// The site an object this store creates records, none when the
+    /// process named none
+    site: Option<String>,
     pub(crate) index: Box<dyn ObjectIndex>,
     /// The long-lived `cat-file` process every read goes through.
     pub(crate) cat_file: CatFileCell,
@@ -246,6 +249,7 @@ impl Store {
             refs,
             version,
             owned,
+            site: process_site(),
             cat_file: RefCell::new(CatFile::spawn(path)?),
             wrote: Cell::new(false),
             deleted: Cell::new(false),
@@ -285,6 +289,20 @@ impl Store {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The site an object created now records. With no site named
+    /// nothing is created: an object with no site cannot be given one
+    /// later.
+    pub(crate) fn site(&self) -> Result<&str, StoreError> {
+        self.site.as_deref().ok_or(StoreError::SiteUnnamed)
+    }
+
+    /// Create objects at `site` from here on, or refuse to create any
+    /// with none.
+    #[cfg(test)]
+    pub(crate) fn set_site_for_test(&mut self, site: Option<&str>) {
+        self.site = site.map(String::from);
     }
 
     /// The cache root the object index is kept under.

@@ -1647,6 +1647,7 @@ filename f.rs
         let (_repo, claude_root, path, spec) = fixture();
         let tmp = tempfile::tempdir().unwrap();
         let store_path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&store_path).unwrap();
         let store = Arc::new(Mutex::new(
             Store::open_with_cache_root(&store_path, &tmp.path().join("cache")).unwrap(),
@@ -2218,6 +2219,7 @@ filename f.rs
 
         let tmp = tempfile::tempdir().unwrap();
         let store_path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
         gage_store::init(&store_path).unwrap();
         let store = Arc::new(Mutex::new(
             Store::open_with_cache_root(&store_path, &tmp.path().join("cache")).unwrap(),

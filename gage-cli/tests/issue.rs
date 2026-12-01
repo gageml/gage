@@ -2,6 +2,7 @@
 //! that the compiler does not check against the schema. These tests
 //! run each statement against a store that holds an issue.
 
+use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -43,6 +44,11 @@ fn rows(out: &str) -> Vec<Vec<String>> {
 
 /// A store under `home` with one open issue, and the issue's ID.
 fn store_with_issue(home: &Path) -> String {
+    fs::write(
+        home.join("config.toml"),
+        "[site]\nname = \"tester@testhost\"\n",
+    )
+    .unwrap();
     ok(home, &["store", "init"]);
     ok(
         home,

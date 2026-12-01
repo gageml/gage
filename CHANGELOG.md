@@ -10,6 +10,10 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 
 ### Breaking changes
 
+- A command that creates an object fails until the config file names a site:
+  the `site.name` setting. `gage init` writes it as `user@hostname` when the
+  file does not set it, so run `gage init` after upgrading. A command that
+  creates nothing runs without it
 - `write_note` no longer converts a `DateTime` in a note's value or metadata to
   a string. A note's value and metadata now hold only `json::Null`, booleans,
   numbers, strings, lists, and objects, and a write that holds anything else
@@ -17,6 +21,14 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   `Duration`, `Some`, `None`, tuples, and `()`. Convert the value before the
   write: store a date with `to_rfc3339()`, store what is inside a `Some`, and
   store `json::Null` in place of `None`
+
+### Enhancements
+
+- Every object records the site that created it. A site is one Gage setup: one
+  account's Gage on one machine. The name is the `site.name` setting, and it is
+  written to a `site` file of the object when the object is created. An edit,
+  a merge, and a delete keep it, so it says where an object was created
+  wherever the object is held. An object from an earlier release has no site
 
 ## [0.7.0]
 

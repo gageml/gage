@@ -1659,7 +1659,15 @@ pub(crate) mod tests {
         let listing = run(git_in(store.path(), ["ls-tree", "--name-only", &ref_path])).unwrap();
         assert_eq!(
             listing.lines().collect::<Vec<_>>(),
-            vec!["attrs.json", "created", "files.d", "id", "modified", "type"]
+            vec![
+                "attrs.json",
+                "created",
+                "files.d",
+                "id",
+                "modified",
+                "site",
+                "type"
+            ]
         );
         assert_eq!(
             cat(&store, &format!("{ref_path}:type")),
@@ -2116,7 +2124,7 @@ pub(crate) mod tests {
         let listing = run(git_in(store.path(), ["ls-tree", "--name-only", &ref_path])).unwrap();
         assert_eq!(
             listing.lines().collect::<Vec<_>>(),
-            vec!["created", "deleted", "id", "modified", "type"]
+            vec!["created", "deleted", "id", "modified", "site", "type"]
         );
         assert_eq!(cat(&store, &format!("{ref_path}:created")), created_before);
         assert_eq!(
@@ -2189,7 +2197,15 @@ pub(crate) mod tests {
         let listing = run(git_in(store.path(), ["ls-tree", "--name-only", &ref_path])).unwrap();
         assert_eq!(
             listing.lines().collect::<Vec<_>>(),
-            vec!["attrs.json", "created", "files.d", "id", "modified", "type"]
+            vec![
+                "attrs.json",
+                "created",
+                "files.d",
+                "id",
+                "modified",
+                "site",
+                "type"
+            ]
         );
         assert_eq!(cat(&store, &format!("{ref_path}:created")), created);
         assert_eq!(
@@ -2451,6 +2467,7 @@ pub(crate) mod tests {
                 "files.d",
                 "id",
                 "modified",
+                "site",
                 "type"
             ]
         );

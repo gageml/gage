@@ -135,6 +135,7 @@ fn fixture_with(session: &str) -> Fixture {
     let home = tempfile::tempdir().unwrap();
     let claude = tempfile::tempdir().unwrap();
     let store_path = home.path().join("store.git");
+    gage_store::set_site("tester@testhost").unwrap();
     gage_store::init(&store_path).unwrap();
     let store = Store::open_with_cache_root(&store_path, &home.path().join("cache")).unwrap();
     let original = add_native(&store, claude.path(), session);

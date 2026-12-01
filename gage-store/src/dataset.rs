@@ -1278,7 +1278,7 @@ mod tests {
         let listing = run(git_in(store.path(), ["ls-tree", "--name-only", &ref_path])).unwrap();
         assert_eq!(
             listing.lines().collect::<Vec<_>>(),
-            vec!["created", "id", "modified", "type"]
+            vec!["created", "id", "modified", "site", "type"]
         );
         let type_content = run(git_in(
             store.path(),
@@ -2021,7 +2021,10 @@ mod tests {
 
         let plain = datasets.create().unwrap();
         let plain_sha = rev_parse(&store, &plain);
-        assert_eq!(names(&plain_sha), ["created", "id", "modified", "type"]);
+        assert_eq!(
+            names(&plain_sha),
+            ["created", "id", "modified", "site", "type"]
+        );
         assert_eq!(cat_file(&format!("{plain_sha}:type")), "gage::dataset 1\n");
 
         let id = datasets
@@ -2043,6 +2046,7 @@ mod tests {
                 "id",
                 "modified",
                 "sessions.link",
+                "site",
                 "type"
             ]
         );

@@ -108,6 +108,7 @@ pub fn check_source(
         )
         .map_err(other)?;
     let store_path = work.join("store.git");
+    gage_store::set_site("gage-validate").map_err(other)?;
     gage_store::init(&store_path).map_err(other)?;
     let store = Store::open_with_cache_root(&store_path, &work.join("cache")).map_err(other)?;
     let native = NativeEntries::open(source.as_ref())?;
