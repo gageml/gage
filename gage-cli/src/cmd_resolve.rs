@@ -5,7 +5,7 @@ use anyhow::Context;
 use clap::Args;
 use cliclack as cli;
 use gage_core::uuid::short_uuid;
-use gage_session::{SkillMode, SkillSession};
+use gage_session::SkillSession;
 use gage_store::{IssueFull, IssueStore, Store};
 
 use crate::dialog::{self, DialogError, DialogResult};
@@ -51,7 +51,6 @@ pub fn run(args: ResolveArgs) -> Result<(), CliError> {
         args: &setup.ids,
         model: setup.model.as_deref(),
         extra_args: &args.extra_args,
-        mode: SkillMode::Interactive,
     };
     source::run_skill_session("gage resolve", &session)
 }

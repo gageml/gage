@@ -39,7 +39,7 @@ const SKILLS_DIR: &str = "skills/";
 
 /// The plugin's skills, by the names Gage gives them. An agent has
 /// its own name for each, which [`PluginTarget::skill_name`] gives.
-pub const SKILLS: &[&str] = &["blame", "publish", "resolve", "sidecar"];
+pub const SKILLS: &[&str] = &["blame", "resolve", "sidecar"];
 
 #[derive(RustEmbed)]
 #[folder = "templates/"]
@@ -146,8 +146,6 @@ impl PluginTarget<'_> {
 pub struct SubagentModels<'a> {
     /// The agent that judges a group of possibly duplicate issues
     pub reconcile: &'a str,
-    /// The agent that finds text to redact in a publish candidate
-    pub redact: &'a str,
 }
 
 /// Replace the contents of `root` with the plugin rendered for
@@ -191,7 +189,6 @@ pub fn render(target: &PluginTarget<'_>) -> io::Result<Vec<(String, String)>> {
         subagents => target.subagents.is_some(),
         models => target.subagents.map(|m| context! {
             reconcile => m.reconcile,
-            redact => m.redact,
         }),
         version => VERSION,
     };
@@ -278,7 +275,6 @@ mod tests {
             skill_invoke: "/",
             subagents: Some(SubagentModels {
                 reconcile: "claude-sonnet-4-6",
-                redact: "claude-haiku-5-5",
             }),
             plugin_manifest: ".claude-plugin/plugin.json",
             marketplace_manifest: Some(".claude-plugin/marketplace.json"),
@@ -419,13 +415,13 @@ mod tests {
         let files = rendered(&codex());
         assert!(files.keys().all(|path| !path.starts_with("agents/")));
         for (path, text) in &files {
-            assert!(!text.contains("gage:redact"), "{path}");
+            assert!(!text.contains("gage:pending-issue-reconcile"), "{path}");
             assert!(!text.contains("subagent_type"), "{path}");
         }
         assert!(
             rendered(&claude())
                 .keys()
-                .any(|path| path == "agents/redact.md")
+                .any(|path| path == "agents/pending-issue-reconcile.md")
         );
     }
 
@@ -465,7 +461,7 @@ mod tests {
 
         assert!(!root.join("commands").exists());
         assert!(root.join(".claude-plugin").join("plugin.json").exists());
-        for name in ["resolve", "blame", "publish"] {
+        for name in ["resolve", "blame", "sidecar"] {
             assert!(
                 root.join("skills").join(name).join("SKILL.md").exists(),
                 "{name}"
@@ -499,8 +495,8 @@ mod tests {
             "a/b:c@d".to_string(),
         ];
         assert_eq!(
-            claude().skill_prompt("publish", &words),
-            r"/gage:publish --description 'For the blog'\''s readers' '' a/b:c@d"
+            claude().skill_prompt("resolve", &words),
+            r"/gage:resolve --description 'For the blog'\''s readers' '' a/b:c@d"
         );
         assert_eq!(codex().skill_prompt("resolve", &[]), "$gage:resolve");
         assert_eq!(

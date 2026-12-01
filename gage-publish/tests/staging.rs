@@ -5,6 +5,7 @@
 use std::fs;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use gage_core::uuid::new_uuid;
 use gage_publish::staging::{DEFINITION_ATTACHMENT, PublishDirLayout, Staging};
 use gage_publish::{PublishDefinition, PublishError};
 use gage_registry::driver::DriverRegistry;
@@ -71,7 +72,7 @@ fn init_stages_a_derived_session_directory() {
     let f = fixture();
     let staging = Staging::with_root(&f.store, &f.publish_root);
 
-    let init = staging.init(&f.original).unwrap();
+    let init = staging.init_as(&f.original, new_uuid()).unwrap();
 
     let layout = staging.layout(&init.id);
     assert_eq!(layout.root(), f.publish_root.join(&init.id));
@@ -108,8 +109,8 @@ fn list_returns_pending_publishes_in_id_order() {
     let staging = Staging::with_root(&f.store, &f.publish_root);
     assert!(staging.list().unwrap().is_empty());
 
-    let a = staging.init(&f.original).unwrap();
-    let b = staging.init(&f.original).unwrap();
+    let a = staging.init_as(&f.original, new_uuid()).unwrap();
+    let b = staging.init_as(&f.original, new_uuid()).unwrap();
     fs::create_dir_all(f.publish_root.join("tmp").join("publish")).unwrap();
     fs::create_dir_all(f.publish_root.join("not-an-id")).unwrap();
 
@@ -148,8 +149,8 @@ fn list_returns_pending_publishes_in_id_order() {
 fn get_resolves_a_pending_publish_by_id_or_unique_prefix() {
     let f = fixture();
     let staging = Staging::with_root(&f.store, &f.publish_root);
-    let a = staging.init(&f.original).unwrap();
-    let b = staging.init(&f.original).unwrap();
+    let a = staging.init_as(&f.original, new_uuid()).unwrap();
+    let b = staging.init_as(&f.original, new_uuid()).unwrap();
 
     assert_eq!(staging.get(&a.id).unwrap().id, a.id);
     // Ids are random, so find a prefix of `a` that `b` does not share
@@ -183,7 +184,7 @@ fn get_resolves_a_pending_publish_by_id_or_unique_prefix() {
 fn apply_commits_the_staged_session_and_attaches_the_definition() {
     let f = fixture();
     let staging = Staging::with_root(&f.store, &f.publish_root);
-    let init = staging.init(&f.original).unwrap();
+    let init = staging.init_as(&f.original, new_uuid()).unwrap();
     let layout = staging.layout(&init.id);
     let session = layout.session();
     fs::write(
@@ -269,7 +270,7 @@ fn apply_commits_the_staged_session_and_attaches_the_definition() {
 fn apply_without_a_definition_attaches_nothing() {
     let f = fixture();
     let staging = Staging::with_root(&f.store, &f.publish_root);
-    let init = staging.init(&f.original).unwrap();
+    let init = staging.init_as(&f.original, new_uuid()).unwrap();
 
     let commit = staging.apply(&init.id, None).unwrap();
 
@@ -289,7 +290,7 @@ fn apply_without_a_definition_attaches_nothing() {
 fn apply_writes_an_existing_session_again_and_refuses_a_removed_one() {
     let f = fixture();
     let staging = Staging::with_root(&f.store, &f.publish_root);
-    let init = staging.init(&f.original).unwrap();
+    let init = staging.init_as(&f.original, new_uuid()).unwrap();
     // Stage further publishes under the id of the first, as copies of
     // its directory, after the first is applied
     let twins = [f.publish_root.join("twin1"), f.publish_root.join("twin2")];
@@ -333,8 +334,8 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
 fn abort_deletes_the_staging_directory() {
     let f = fixture();
     let staging = Staging::with_root(&f.store, &f.publish_root);
-    let a = staging.init(&f.original).unwrap();
-    let b = staging.init(&f.original).unwrap();
+    let a = staging.init_as(&f.original, new_uuid()).unwrap();
+    let b = staging.init_as(&f.original, new_uuid()).unwrap();
     fs::write(staging.definition_file(&a.id), b"{}\n").unwrap();
     fs::write(staging.definition_file(&b.id), b"{}\n").unwrap();
 

@@ -12,7 +12,6 @@
 //! is named by the staged `attrs.json`. The filters run at every
 //! rebuild, so every operation that expands the definition is async.
 
-pub mod candidate;
 mod definition;
 mod derive;
 mod filter;
@@ -25,21 +24,21 @@ use std::fs;
 use std::io;
 use std::sync::Arc;
 
-use gage_core::uuid::new_uuid;
 use gage_registry::driver::DriverRegistry;
 use gage_registry::filter::FilterRegistry;
 use gage_session::{Driver, DriverError, EntryCodec, EntryValue, StoredSession};
 use gage_store::{
     DirContentSource, OBJECT_REFS, PublishAttrs, PublishFilter, SessionAttrsRecord,
-    SessionDirLayout, SessionRecord, SessionStore, Store, StoreError, published_session_id,
+    SessionDirLayout, SessionRecord, SessionStore, Store, StoreError, parse_changes,
+    published_session_id,
 };
 
 pub use definition::{
     Allow, FilterEntry, Problem, PublishDefinition, Segment, TextEntry, TitleEntry, format_lines,
     parse_lines,
 };
-pub use derive::{Built, Candidate, Instance, InstanceKind, Span};
-pub use filter::{FilterOutput, instructions_markdown};
+pub use derive::{Built, Instance, InstanceKind, Span};
+pub use filter::FilterOutput;
 pub use staging::{PublishInit, Staging};
 
 /// The marker a redacted span or value is replaced with.
@@ -152,11 +151,10 @@ pub enum PublishedState {
     Removed,
 }
 
-/// The id of the session a derived publish of `original_id` writes:
-/// derived from the original's id, each filter's name and params with
-/// the filters in name order, and the segment descriptions in the
-/// order given.
-pub fn derived_id(original_id: &str, filters: &[FilterEntry], segments: &[String]) -> String {
+/// The id of the session a publish of `original_id` writes: derived
+/// from the original's id and each filter's name and params, with the
+/// filters in name order.
+pub fn derived_id(original_id: &str, filters: &[FilterEntry]) -> String {
     let mut filters: Vec<&FilterEntry> = filters.iter().collect();
     filters.sort_by(|a, b| a.name.cmp(&b.name));
     let spec = serde_json::json!({
@@ -170,7 +168,6 @@ pub fn derived_id(original_id: &str, filters: &[FilterEntry], segments: &[String
                 serde_json::json!([f.name, params])
             })
             .collect::<Vec<_>>(),
-        "segments": segments,
     });
     published_session_id(original_id, &spec.to_string())
 }
@@ -232,52 +229,41 @@ impl<'a> Publisher<'a> {
         &self.staging
     }
 
-    /// Start a publish of `original` under `filters`, with a segment
-    /// per description in `segments` attributed to `author` and
-    /// `init` recorded for the reader: stage the directory, run every
-    /// filter, write the definition, and build the staged session. A
-    /// segment starts without lines and drops nothing until it has
-    /// them. A filter given twice is an error, and so is a filter the
+    /// Start a publish of `original` under `filters`: stage the
+    /// directory, run every filter, write the definition, and build
+    /// the staged session. The publish is staged under the id derived
+    /// from `original` and `filters`, so the same original under the
+    /// same filters and params is staged under the same id every
+    /// time, and its apply writes the session an earlier publish
+    /// wrote. A filter given twice is an error, and so is a filter the
     /// registry does not know; the filters run before anything is
     /// staged, so a filter that fails stages nothing.
     pub async fn init(
         &self,
         original: &SessionRecord,
         filters: &[FilterEntry],
-        segments: &[String],
-        author: &str,
     ) -> Result<PublishInit, PublishError> {
-        self.stage(original, new_uuid(), filters, segments, author)
-            .await
+        let mut definition = PublishDefinition::new(&original.id, filters);
+        definition.validate()?;
+        let outputs = self.outputs(&definition).await?;
+        let init = self
+            .staging
+            .init_as(original, derived_id(&original.id, filters))?;
+        let session = self.open_original(&init.id)?;
+        derive::run_filters(&mut definition, &session, &outputs)?;
+        self.build(&init.id, &definition, &session, &outputs)?;
+        self.write_definition(&init.id, &definition)?;
+        Ok(init)
     }
 
-    /// Start a publish of `original` as [`init`] does, under the id
-    /// derived from `original` and what the publish applies. The same
-    /// original published under the same filters, params, and segment
-    /// descriptions is staged under the same id every time, so its
-    /// apply writes the session an earlier publish wrote.
-    ///
-    /// [`init`]: Publisher::init
-    pub async fn init_derived(
-        &self,
-        original: &SessionRecord,
-        filters: &[FilterEntry],
-        segments: &[String],
-        author: &str,
-    ) -> Result<PublishInit, PublishError> {
-        let id = derived_id(&original.id, filters, segments);
-        self.stage(original, id, filters, segments, author).await
-    }
-
-    /// The state of the session a derived publish of `original` under
-    /// `filters` and `segments` writes.
+    /// The state of the session a publish of `original` under
+    /// `filters` writes.
     pub fn published(
         &self,
         original: &SessionRecord,
         filters: &[FilterEntry],
-        segments: &[String],
     ) -> Result<Published, PublishError> {
-        let id = derived_id(&original.id, filters, segments);
+        let id = derived_id(&original.id, filters);
         let Some(tip) = self.store.rev_parse(&format!("{OBJECT_REFS}{id}"))? else {
             return Ok(Published {
                 id,
@@ -305,46 +291,6 @@ impl<'a> Publisher<'a> {
         })
     }
 
-    /// Whether a publish under `filters` and `segments` needs a model:
-    /// a filter contributes redaction instructions, which an agent
-    /// carries out, or a segment is described, which an agent gives
-    /// its lines.
-    pub async fn needs_model(
-        &self,
-        filters: &[FilterEntry],
-        segments: &[String],
-    ) -> Result<bool, PublishError> {
-        if !segments.is_empty() {
-            return Ok(true);
-        }
-        let outputs = filter::run_filters(&self.filters, filters).await?;
-        Ok(outputs
-            .iter()
-            .any(|o| !o.contribution.instructions.is_empty()))
-    }
-
-    async fn stage(
-        &self,
-        original: &SessionRecord,
-        id: String,
-        filters: &[FilterEntry],
-        segments: &[String],
-        author: &str,
-    ) -> Result<PublishInit, PublishError> {
-        let mut definition = PublishDefinition::new(&original.id, filters);
-        for description in segments {
-            definition.push_segment(description, &[], author);
-        }
-        definition.validate()?;
-        let outputs = self.outputs(&definition).await?;
-        let init = self.staging.init_as(original, id)?;
-        let session = self.open_original(&init.id)?;
-        derive::run_filters(&mut definition, &session, &outputs)?;
-        self.build(&init.id, &definition, &session, &outputs)?;
-        self.write_definition(&init.id, &definition)?;
-        Ok(init)
-    }
-
     /// What the filters of `definition` contribute, run now.
     async fn outputs(
         &self,
@@ -361,44 +307,7 @@ impl<'a> Publisher<'a> {
     /// deleted by hand comes back unless its literal is allowed. The
     /// file is rewritten with what the refresh changed.
     pub async fn refresh(&self, id: &str, author: &str) -> Result<Refreshed, PublishError> {
-        let definition = self.definition(id)?;
-        self.rebuild(id, definition, author).await
-    }
-
-    /// Apply edits to the definition of the pending publish `id` and
-    /// rebuild it as [`refresh`] does. The title is set when `title`
-    /// is given, replacing any existing one. Each of `redactions` not
-    /// already recorded is added. A row this edit writes without an
-    /// author takes `author`.
-    ///
-    /// [`refresh`]: Publisher::refresh
-    pub async fn edit(
-        &self,
-        id: &str,
-        author: &str,
-        title: Option<&str>,
-        redactions: &[TextEntry],
-    ) -> Result<Refreshed, PublishError> {
         let mut definition = self.definition(id)?;
-        if let Some(text) = title {
-            definition.set_title(text, author);
-        }
-        definition.add_redactions(redactions);
-        self.rebuild(id, definition, author).await
-    }
-
-    /// Fill authors, check, run every named filter, build the staged
-    /// session, and write the definition back. Shared by [`refresh`]
-    /// and [`edit`].
-    ///
-    /// [`refresh`]: Publisher::refresh
-    /// [`edit`]: Publisher::edit
-    async fn rebuild(
-        &self,
-        id: &str,
-        mut definition: PublishDefinition,
-        author: &str,
-    ) -> Result<Refreshed, PublishError> {
         let authored = definition.fill_authors(author);
         definition.validate()?;
         let outputs = self.outputs(&definition).await?;
@@ -419,32 +328,6 @@ impl<'a> Publisher<'a> {
             authored,
             unmatched,
         })
-    }
-
-    /// Every text value the pending publish `id` discloses. The text
-    /// is the full value; the spans mark the substrings redaction
-    /// removes, carried beside it. Reads only.
-    pub async fn candidates(&self, id: &str) -> Result<Vec<Candidate>, PublishError> {
-        let definition = self.definition(id)?;
-        let outputs = self.outputs(&definition).await?;
-        let session = self.open_original(id)?;
-        derive::candidates(&definition, &session, &outputs)
-    }
-
-    /// Each distinct text the pending publish `id` discloses, once, in
-    /// order of first occurrence: the candidate text as the redaction
-    /// agent reads it. Reads only.
-    pub async fn candidate_texts(&self, id: &str) -> Result<Vec<String>, PublishError> {
-        Ok(candidate::unique_texts(&self.candidates(id).await?))
-    }
-
-    /// The redaction instructions of the pending publish `id`'s
-    /// filters as markdown, as [`instructions_markdown`] renders them.
-    /// Reads only.
-    pub async fn instructions(&self, id: &str) -> Result<String, PublishError> {
-        let definition = self.definition(id)?;
-        let outputs = self.outputs(&definition).await?;
-        Ok(instructions_markdown(&outputs))
     }
 
     /// The number of spans each text redaction of the pending publish
@@ -509,6 +392,27 @@ impl<'a> Publisher<'a> {
         let outputs = self.outputs(&definition).await?;
         let session = self.open_original(id)?;
         derive::change_count(&definition, &session, &outputs)
+    }
+
+    /// The number of change records the staged session of the pending
+    /// publish `id` carries, by author. A filter's records carry the
+    /// author `filter:<name>`. Reads only.
+    pub fn recorded_changes(&self, id: &str) -> Result<BTreeMap<String, usize>, PublishError> {
+        let path = self.staging.layout(id).session().changes_file();
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(PublishError::Store(StoreError::ObjectNotFound(
+                    id.to_string(),
+                )));
+            }
+            Err(e) => return Err(PublishError::Io(e)),
+        };
+        let mut counts = BTreeMap::new();
+        for record in parse_changes(&bytes)? {
+            *counts.entry(record.author).or_insert(0) += 1;
+        }
+        Ok(counts)
     }
 
     /// Publish the pending publish `id`: verify it, commit the staged

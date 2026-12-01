@@ -25,7 +25,7 @@ use gage_runtime::{LOG_TARGET, Output, TaskOutput};
 use gage_scan::recover::{self, Recovered};
 use gage_scan::scan_dir::scans_dir;
 use gage_scan::{CompiledScanner, Event, ScanConfig, ScanError, ScanOutput, summary_line};
-use gage_session::{HarnessSession, SkillMode, SkillSession};
+use gage_session::{HarnessSession, SkillSession};
 use gage_store::ScanDirLayout;
 use gage_store::{
     DatasetOrigin, DatasetStore, IssueStatus, IssueStore, SCAN_TYPE, ScanStore, SessionRecord,
@@ -652,7 +652,6 @@ impl ScanHost for StoreHost {
             args: issue_ids,
             model: None,
             extra_args: &[],
-            mode: SkillMode::Interactive,
         };
         driver
             .start_skill_session(&session)

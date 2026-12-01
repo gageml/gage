@@ -201,44 +201,10 @@ pub async fn select_sessions(
     sessions: &[String],
     filter: &SessionFilterArgs,
 ) -> Result<Vec<String>, SessionSelectError> {
-    let (ctx, time) = match select {
-        SessionSelect::Native(source) => {
-            let registry = source::driver_registry();
-            let (driver, spec) =
-                source::resolve_source(&registry, source).map_err(SessionSelectError::Setup)?;
-            if !sessions.is_empty() {
-                let handle = driver
-                    .open_source(&SourceOptions::new(&spec))
-                    .map_err(|e| SessionSelectError::Setup(format!("{spec}: {e}")))?;
-                let ids = resolve_prefixes(sessions, |prefix| handle.find_native(prefix));
-                handle
-                    .close()
-                    .map_err(|e| SessionSelectError::Setup(format!("{spec}: {e}")))?;
-                return ids;
-            }
-            let ctx = ContextBuilder::new(None)
-                .build_source(&spec)
-                .map_err(|e| SessionSelectError::Setup(format!("{spec}: {e}")))?;
-            (ctx, "modified")
-        }
-        SessionSelect::Stored(store) => {
-            if !sessions.is_empty() {
-                let sessions_store = SessionStore::from(store);
-                return resolve_prefixes(sessions, |prefix| {
-                    sessions_store.get(prefix).map(|record| record.id)
-                });
-            }
-            // The query context owns a shared store handle; the
-            // caller's borrowed handle cannot be moved into it
-            let store = store
-                .reopen()
-                .map_err(|e| SessionSelectError::Setup(e.to_string()))?;
-            let ctx = ContextBuilder::new(Some(Arc::new(Mutex::new(store))))
-                .build()
-                .await;
-            (ctx, STORED_LAST_ACTIVE)
-        }
-    };
+    if !sessions.is_empty() {
+        return resolve_sessions(select, sessions);
+    }
+    let (ctx, time) = query_context(&select).await?;
     let mut predicates = Vec::new();
 
     if let Some(value) = &filter.project {
@@ -291,6 +257,123 @@ pub async fn select_sessions(
         ids.truncate(n);
     }
     Ok(ids)
+}
+
+/// Resolve each of `sessions`, an id or a prefix, through the source
+/// or the store.
+fn resolve_sessions(
+    select: SessionSelect<'_>,
+    sessions: &[String],
+) -> Result<Vec<String>, SessionSelectError> {
+    match select {
+        SessionSelect::Native(source) => {
+            let registry = source::driver_registry();
+            let (driver, spec) =
+                source::resolve_source(&registry, source).map_err(SessionSelectError::Setup)?;
+            let handle = driver
+                .open_source(&SourceOptions::new(&spec))
+                .map_err(|e| SessionSelectError::Setup(format!("{spec}: {e}")))?;
+            let ids = resolve_prefixes(sessions, |prefix| handle.find_native(prefix));
+            handle
+                .close()
+                .map_err(|e| SessionSelectError::Setup(format!("{spec}: {e}")))?;
+            ids
+        }
+        SessionSelect::Stored(store) => {
+            let sessions_store = SessionStore::from(store);
+            resolve_prefixes(sessions, |prefix| {
+                sessions_store.get(prefix).map(|record| record.id)
+            })
+        }
+    }
+}
+
+/// The query context over the `session` table of a source or of the
+/// store, and the expression that says when a session of it was last
+/// active: the session file's modification time for a source, and
+/// `STORED_LAST_ACTIVE` for the store.
+async fn query_context(
+    select: &SessionSelect<'_>,
+) -> Result<(SessionContext, &'static str), SessionSelectError> {
+    match select {
+        SessionSelect::Native(source) => {
+            let registry = source::driver_registry();
+            let (_, spec) =
+                source::resolve_source(&registry, *source).map_err(SessionSelectError::Setup)?;
+            let ctx = ContextBuilder::new(None)
+                .build_source(&spec)
+                .map_err(|e| SessionSelectError::Setup(format!("{spec}: {e}")))?;
+            Ok((ctx, "modified"))
+        }
+        SessionSelect::Stored(store) => {
+            // The query context owns a shared store handle; the
+            // caller's borrowed handle cannot be moved into it
+            let store = store
+                .reopen()
+                .map_err(|e| SessionSelectError::Setup(e.to_string()))?;
+            let ctx = ContextBuilder::new(Some(Arc::new(Mutex::new(store))))
+                .build()
+                .await;
+            Ok((ctx, STORED_LAST_ACTIVE))
+        }
+    }
+}
+
+/// The projects a source or the store holds sessions for.
+pub struct ProjectChoices {
+    /// Every project slug, in slug order
+    pub projects: Vec<String>,
+    /// The project of the current directory, when it holds sessions
+    pub current: Option<String>,
+    home_slug: String,
+}
+
+impl ProjectChoices {
+    /// Choices over `projects` with `current` as the project of the
+    /// current directory.
+    #[cfg(test)]
+    pub fn for_test(projects: &[&str], current: Option<&str>) -> Self {
+        Self {
+            projects: projects.iter().map(|p| p.to_string()).collect(),
+            current: current.map(String::from),
+            home_slug: String::new(),
+        }
+    }
+
+    /// The name shown for `slug`: its home-relative abbreviation, as
+    /// `--project` accepts it, or the slug for a project outside home.
+    pub fn label<'a>(&self, slug: &'a str) -> &'a str {
+        slug.strip_prefix(&self.home_slug)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(slug)
+    }
+}
+
+/// The projects `select` holds sessions for, and the one the current
+/// directory names when it is among them.
+pub async fn project_choices(
+    select: SessionSelect<'_>,
+) -> Result<ProjectChoices, SessionSelectError> {
+    let setup = |e: &dyn fmt::Display| SessionSelectError::Setup(e.to_string());
+    let (ctx, _) = query_context(&select).await?;
+    let mut projects: Vec<String> = known_projects(&ctx)
+        .await
+        .map_err(|e| setup(&e))?
+        .into_iter()
+        .collect();
+    projects.sort();
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let home_slug = project_for_path(&ctx, &home).await.map_err(|e| setup(&e))?;
+    let cwd = std::env::current_dir().map_err(|e| setup(&e))?;
+    let cwd = cwd.canonicalize().unwrap_or(cwd);
+    let current = project_for_path(&ctx, &cwd).await.map_err(|e| setup(&e))?;
+    let current = projects.contains(&current).then_some(current);
+    Ok(ProjectChoices {
+        projects,
+        current,
+        home_slug,
+    })
 }
 
 /// The predicate that keeps a session touching `dir`: the session
@@ -584,7 +667,8 @@ pub(crate) fn sql_str(s: &str) -> String {
 }
 
 /// Resolve a `--project` value as a project slug recorded in the
-/// corpus. A leading `-` names a slug exactly. A value with no path
+/// corpus. A value equal to a recorded slug names it, and no other
+/// value with a leading `-` names a slug. A value with no path
 /// separator is tried as the home-relative abbreviation `gage session
 /// list` shows (`home_slug` plus `-` plus the value), then with a
 /// leading `-` prepended. `None` when no slug form matches; the value
@@ -594,8 +678,11 @@ pub(crate) fn resolve_project_slug(
     home_slug: &str,
     projects: &HashSet<String>,
 ) -> Option<String> {
+    if projects.contains(value) {
+        return Some(value.to_string());
+    }
     if value.starts_with('-') {
-        return projects.contains(value).then(|| value.to_string());
+        return None;
     }
     if !value.contains('/') && !value.starts_with('~') {
         let abbreviated = format!("{home_slug}-{value}");
@@ -661,9 +748,10 @@ mod tests {
     };
 
     use super::{
-        DIALOG_GUTTER, DialogError, MIN_PREVIEW_WIDTH, PREVIEW_SESSIONS, RIGHT_MARGIN,
-        SessionFilterArgs, SessionLine, SessionSelect, SessionSelectError, preview_width,
-        project_path_candidate, resolve_project_slug, select_sessions, session_lines, title_query,
+        DIALOG_GUTTER, DialogError, MIN_PREVIEW_WIDTH, PREVIEW_SESSIONS, ProjectChoices,
+        RIGHT_MARGIN, SessionFilterArgs, SessionLine, SessionSelect, SessionSelectError,
+        preview_width, project_path_candidate, resolve_project_slug, select_sessions,
+        session_lines, title_query,
     };
 
     fn attrs(title: Option<&str>) -> SessionAttrsRecord {
@@ -859,6 +947,41 @@ mod tests {
             resolve("home-tester-Code-gage", &["-home-tester-Code-gage"]).as_deref(),
             Some("-home-tester-Code-gage")
         );
+    }
+
+    /// A slug without a leading dash, as a driver other than Claude
+    /// records one, names itself.
+    #[test]
+    fn a_recorded_slug_without_a_leading_dash_matches_exactly() {
+        assert_eq!(
+            resolve("proj", &["proj", "-home-tester-proj"]).as_deref(),
+            Some("proj")
+        );
+    }
+
+    /// A project under home is shown by its home-relative name, which
+    /// `--project` resolves back to the slug; any other project is
+    /// shown by its slug.
+    #[test]
+    fn a_project_label_is_the_home_relative_name() {
+        let choices = ProjectChoices {
+            projects: vec!["-home-tester-Code-gage".into(), "-work-proj".into()],
+            current: None,
+            home_slug: HOME_SLUG.into(),
+        };
+        assert_eq!(choices.label("-home-tester-Code-gage"), "Code-gage");
+        assert_eq!(choices.label("-work-proj"), "-work-proj");
+        assert_eq!(choices.label(HOME_SLUG), HOME_SLUG);
+        for slug in &choices.projects {
+            assert_eq!(
+                resolve(
+                    choices.label(slug),
+                    &["-home-tester-Code-gage", "-work-proj"]
+                )
+                .as_ref(),
+                Some(slug)
+            );
+        }
     }
 
     #[test]

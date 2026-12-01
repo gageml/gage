@@ -21,25 +21,48 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   `Duration`, `Some`, `None`, tuples, and `()`. Convert the value before the
   write: store a date with `to_rfc3339()`, store what is inside a `Some`, and
   store `json::Null` in place of `None`
-- Publish filter groups are removed. `gage publish`, `gage publish init`, and
-  `gage share add` no longer take `--group`, and `--list-filters` no longer
-  shows a groups column. Name each filter with `--filter`, or with `--filters`
-  for a share. A filter file that still declares `groups` loads, and the field
-  is ignored
-- A publish filter that contributes instructions for a model is named with the
-  `llm-` prefix, and no other filter contributes them. `secret` is now
-  `llm-secret` and `language` is now `llm-language`. `pii` and `system` are
-  each split in two: `pii` and `system` keep the removals that run without a
-  model, at version 2.0.0 and without the `prompt` param, and `llm-pii` and
-  `llm-system` hold the model instructions. A share that requires `secret` or
-  `language` needs its filters edited with `gage share edit --filters`, and a
-  `[filters.secret]`, `[filters.pii]`, or `[filters.system]` table in the
-  config that sets `prompt` moves to the `llm-` name. `gage publish --batch`
-  derives a session's published ID from the filter names, so a session
-  published before under a renamed filter is written under a new ID
+- `gage publish` runs without a coding agent and without a model. It stages
+  each selected session, applies the filters, and writes the published copy
+  after one confirmation. The interactive publish session is removed, and so
+  are `--batch`, `--description`, `--model`, `--segment`, and the harness
+  arguments after `--`. Every session is published under an ID derived from the
+  session and its filters, as `--batch` did. The derived ID no longer covers
+  segments, so a session that an earlier `--batch` run published is written
+  under a new ID
+- `gage publish` selects every session that its options match. `--limit`,
+  `--sample`, and `--all` are removed, and `--project`, `--touches`, and
+  `--since` no longer apply a window of 30 days
+- `gage publish` applies every filter unless `--filter` names the filters to
+  apply. It used to fail without `--filter`
+- The publish filters that gave instructions to a model are removed: `secret`
+  and `language`, and the instructions of `pii` and `system`. `pii` and
+  `system` keep the removals that run without a model, at version 2.0.0 and
+  without the `prompt` param. A filter can no longer call `agent_redact`. A
+  share that requires `secret` or `language` accepts no new session until its
+  filters are edited with `gage share edit --filters`
+- Publish filter groups are removed. `gage publish` and `gage share add` no
+  longer take `--group`, and `--list-filters` no longer shows a groups column.
+  Name each filter with `--filter`, or with `--filters` for a share. A filter
+  file that still declares `groups` loads, and the field is ignored
+- `gage publish init` and `gage publish candidate` are removed.
+  `gage publish --stage` stages sessions in place of `init`.
+  `gage publish edit` no longer takes `--title`, `--redact`, `--author`, or
+  `--yes`
+- The plugin no longer has the `publish` skill or the `gage:redact` agent
+- The scanner API level is 3. Gage still runs a scanner written for level 2
 
 ### Enhancements
 
+- `gage publish` without a session or a selection option asks for a project,
+  with the project of the current directory selected, and publishes every
+  session of it. The prompt also offers every project. With `--yes` it takes
+  the project of the current directory
+- `gage publish --stage` stages each session as a pending publish and writes
+  nothing to the store. `gage publish view` shows a pending publish,
+  `gage publish apply` writes it, and a later `gage publish` without `--stage`
+  stages each session again and writes it
+- `gage publish --no-filter` publishes sessions with no filter applied
+- `gage publish` reports the number of changes each filter made
 - The `drivers.<driver>.enabled` setting disables a driver when it is `false`.
   A disabled driver reads no session source and runs no agent, `gage init` does
   not set Gage up in its agent, and `gage status` and `gage native list` leave

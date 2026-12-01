@@ -17,7 +17,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use gage_core::config::gage_home;
-use gage_core::uuid::{is_id, new_uuid};
+use gage_core::uuid::is_id;
 use gage_store::{
     AttachmentSpec, AttachmentStore, ExternalSession, ExternalSessionRecord, IdMatch, OBJECT_REFS,
     PublishAttrs, SESSION_TYPE, SessionAttrsRecord, SessionDirLayout, SessionRecord, SessionStore,
@@ -129,14 +129,6 @@ impl<'a> Staging<'a> {
     /// instructions the staged session is derived from.
     pub fn definition_file(&self, id: &str) -> PathBuf {
         self.layout(id).definition_file()
-    }
-
-    /// Start a publish of `original`, a stored session, under a new
-    /// session id. See [`init_as`].
-    ///
-    /// [`init_as`]: Staging::init_as
-    pub fn init(&self, original: &SessionRecord) -> Result<PublishInit, PublishError> {
-        self.init_as(original, new_uuid())
     }
 
     /// Start a publish of `original`, a stored session, as the session

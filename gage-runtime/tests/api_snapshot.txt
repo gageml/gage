@@ -1,4 +1,4 @@
-api 2
+api 3
 agent.rs: #[rune(constructor)] Assistant
 agent.rs: #[rune(constructor)] Other
 agent.rs: #[rune(constructor)] ParseError
@@ -556,7 +556,6 @@ publish.rs: #[rune(item = ::gage::filter, name = Literal)] pub struct LiteralSet
 publish.rs: #[rune(item = ::gage::filter, name = Span)] pub struct SpanSet
 publish.rs: #[rune(item = ::gage::filter, name = Value)] pub struct ValueSet
 publish.rs: #[rune(skip)] inner
-publish.rs: #[rune::function(instance)] fn agent_redact
 publish.rs: #[rune::function(instance)] fn literal_redact
 publish.rs: #[rune::function(instance)] fn pattern_redact
 publish.rs: #[rune::function(instance)] fn remove_entries
@@ -583,7 +582,6 @@ publish.rs: m.function_meta(LiteralSet::system)?;
 publish.rs: m.function_meta(Reason::code__meta)?;
 publish.rs: m.function_meta(Reason::debug)?;
 publish.rs: m.function_meta(SpanSet::harness_record)?;
-publish.rs: m.function_meta(TaskPublishDef::agent_redact)?;
 publish.rs: m.function_meta(TaskPublishDef::debug)?;
 publish.rs: m.function_meta(TaskPublishDef::literal_redact)?;
 publish.rs: m.function_meta(TaskPublishDef::pattern_redact)?;

@@ -49,7 +49,7 @@ use crate::model::{default_sizes, model_choices};
 use crate::patch;
 use crate::plugin;
 use crate::rollout::read_meta;
-use crate::skill::{gage_writable_dirs, skill_command};
+use crate::skill::skill_command;
 use crate::tool_use::ToolUseCollector;
 
 pub(crate) const NAME: &str = "codex";
@@ -199,7 +199,7 @@ impl Driver for CodexDriver {
         let codex = harness::require_codex().map_err(DriverError::Other)?;
         plugin::check_plugin(&codex).map_err(DriverError::Other)?;
         harness::check_auth().map_err(DriverError::Other)?;
-        let child = skill_command(&codex, session, &self.models, &gage_writable_dirs())
+        let child = skill_command(&codex, session, &self.models)
             .spawn()
             .map_err(DriverError::Io)?;
         Ok(Box::new(CodexHarnessSession(child)))

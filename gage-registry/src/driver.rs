@@ -44,7 +44,10 @@ pub fn set_default_driver(name: &str) -> Result<(), DriverError> {
             names.join(", ")
         )));
     }
-    if DISABLED.get().is_some_and(|disabled| disabled.contains(name)) {
+    if DISABLED
+        .get()
+        .is_some_and(|disabled| disabled.contains(name))
+    {
         return Err(DriverError::Other(format!(
             "the {name} driver is disabled by drivers.{name}.enabled, \
              so it cannot be the default driver"

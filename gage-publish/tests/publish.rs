@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use gage_publish::{
     Allow, FilterEntry, PublishDefinition, PublishError, PublishedState, Publisher, Refreshed,
-    TextEntry, TitleEntry, candidate, derived_id, format_lines,
+    TitleEntry, derived_id,
 };
 use gage_registry::driver::DriverRegistry;
 use gage_registry::filter::FilterRegistry;
@@ -213,17 +213,13 @@ fn filter(name: &str) -> FilterEntry {
     }
 }
 
-/// Stage `filters` over the fixture's original with no segment.
+/// Stage `filters` over the fixture's original.
 async fn stage(
     publisher: &Publisher<'_>,
     original: &SessionRecord,
     filters: &[FilterEntry],
 ) -> String {
-    publisher
-        .init(original, filters, &[], "session:test")
-        .await
-        .unwrap()
-        .id
+    publisher.init(original, filters).await.unwrap().id
 }
 
 fn write_definition(publisher: &Publisher<'_>, id: &str, definition: &PublishDefinition) {
@@ -380,6 +376,13 @@ async fn init_runs_the_named_filters_and_records_their_instances() {
             .any(|r| r.kind == ChangeKind::Text && r.author == "filter:pii"),
         "{records:#?}"
     );
+    // The counts by author cover every record, under each filter
+    let by_author = publisher.recorded_changes(&id).unwrap();
+    assert_eq!(by_author.values().sum::<usize>(), records.len());
+    assert_eq!(
+        by_author.keys().collect::<Vec<_>>(),
+        ["filter:gitleaks", "filter:pii"]
+    );
     // The span in the command sits after "echo " in the published value
     assert!(
         records.iter().any(|r| r.kind == ChangeKind::Text
@@ -395,11 +398,7 @@ async fn init_runs_the_named_filters_and_records_their_instances() {
 async fn init_writes_the_annotated_file_with_the_title() {
     let f = fixture();
     let publisher = Publisher::with_root(&f.store, &f.publish_root, registry());
-    let id = publisher
-        .init(&f.original, &[], &[], "session:test")
-        .await
-        .unwrap()
-        .id;
+    let id = publisher.init(&f.original, &[]).await.unwrap().id;
     let path = publisher.staging().definition_file(&id);
     assert!(path.extension().is_some_and(|e| e == "jsonc"), "{path:?}");
     let text = fs::read_to_string(&path).unwrap();
@@ -422,61 +421,6 @@ async fn init_writes_the_annotated_file_with_the_title() {
 /// A redaction row added by hand takes effect everywhere its text
 /// appears, a row without an author takes the refresh's, a row that
 /// matches nothing is reported by position and kept, and a changed
-/// `Publisher::edit` sets the title and adds redactions in one
-/// rebuild, fills the author it is given into a row left without one,
-/// keeps the marker when mark is true, and skips an exact duplicate
-/// on a later call.
-#[tokio::test]
-async fn edit_sets_the_title_and_adds_a_redaction_once() {
-    let f = fixture();
-    let publisher = Publisher::with_root(&f.store, &f.publish_root, registry());
-    let id = stage(&publisher, &f.original, &[]).await;
-
-    let row = TextEntry {
-        literal: "garrett".into(),
-        reason: "pii".into(),
-        author: String::new(),
-        mark: true,
-    };
-    let refreshed = publisher
-        .edit(
-            &id,
-            "session:s",
-            Some("A shared title"),
-            std::slice::from_ref(&row),
-        )
-        .await
-        .unwrap();
-    assert_eq!(refreshed.instances, 3);
-
-    let definition = publisher.definition(&id).unwrap();
-    let title = definition.title.as_ref().unwrap();
-    assert_eq!(title.text, "A shared title");
-    assert_eq!(title.author, "session:s");
-    assert_eq!(definition.redact.len(), 1);
-    assert_eq!(definition.redact[0].author, "session:s");
-    assert!(definition.redact[0].mark);
-
-    let lines = staged_lines(&f.publish_root, &id);
-    assert!(
-        lines[0].contains(r#""cwd":"/home/[REDACTED]/proj""#),
-        "{}",
-        lines[0]
-    );
-
-    let filled = TextEntry {
-        literal: "garrett".into(),
-        reason: "pii".into(),
-        author: "session:s".into(),
-        mark: true,
-    };
-    publisher
-        .edit(&id, "session:s", None, std::slice::from_ref(&filled))
-        .await
-        .unwrap();
-    assert_eq!(publisher.definition(&id).unwrap().redact.len(), 1);
-}
-
 /// reason or mark takes effect.
 #[tokio::test]
 async fn refresh_applies_redact_rows_and_reports_an_unmatched_row() {
@@ -565,40 +509,51 @@ async fn refresh_applies_redact_rows_and_reports_an_unmatched_row() {
 #[tokio::test]
 async fn params_are_recorded_and_an_unknown_filter_is_refused() {
     let f = fixture();
-    let publisher = Publisher::with_root(&f.store, &f.publish_root, registry());
+    let filters_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(filters_dir.path().join("word")).unwrap();
+    fs::write(
+        filters_dir.path().join("word").join("filter.rn"),
+        "use gage::{filter::Reason, params, publish};\n\
+         pub const FILTER = #{ name: \"word\", version: \"1.0.0\", \
+         params: #{ word: #{ value: \"\", description: \"Word to redact\" } }, \
+         tasks: #{ run: #{} } };\n\
+         pub fn run() { publish().pattern_redact(#{ word: params().word }, Reason::Custom); }\n",
+    )
+    .unwrap();
+    let builtin = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../filters"));
+    let registry = FilterRegistry::load_from_roots(
+        &builtin,
+        vec![builtin.clone(), filters_dir.path().to_path_buf()],
+    );
+    let publisher = Publisher::with_root(&f.store, &f.publish_root, registry);
     let err = publisher
-        .init(&f.original, &[filter("piii")], &[], "session:test")
+        .init(&f.original, &[filter("piii")])
         .await
         .unwrap_err();
     assert!(matches!(err, PublishError::Input(_)), "{err}");
     assert!(err.to_string().contains("piii"), "{err}");
     assert!(publisher.staging().list().unwrap().is_empty());
 
-    let pii = FilterEntry {
-        name: "llm-pii".into(),
-        params: serde_json::json!({ "prompt": "Watch for street addresses." })
-            .as_object()
-            .cloned(),
+    let word = FilterEntry {
+        name: "word".into(),
+        params: serde_json::json!({ "word": "Hello" }).as_object().cloned(),
     };
-    let id = stage(&publisher, &f.original, &[pii, filter("gitleaks")]).await;
+    let id = stage(&publisher, &f.original, &[word, filter("gitleaks")]).await;
     let definition = publisher.definition(&id).unwrap();
-    assert_eq!(definition.filters[0].name, "llm-pii");
+    assert_eq!(definition.filters[0].name, "word");
     assert_eq!(
-        definition.filters[0].params.as_ref().unwrap()["prompt"],
-        "Watch for street addresses."
+        definition.filters[0].params.as_ref().unwrap()["word"],
+        "Hello"
     );
     assert_eq!(definition.filters[1], filter("gitleaks"));
     let text = fs::read_to_string(publisher.staging().definition_file(&id)).unwrap();
     assert!(
-        text.contains(r#"    ["llm-pii", {"prompt":"Watch for street addresses."}],"#),
+        text.contains(r#"    ["word", {"word":"Hello"}],"#),
         "{text}"
     );
     assert!(text.contains("    \"gitleaks\",\n"), "{text}");
-    let instructions = publisher.instructions(&id).await.unwrap();
-    assert!(
-        instructions.contains("Watch for street addresses."),
-        "{instructions}"
-    );
+    let lines = staged_lines(&f.publish_root, &id);
+    assert!(lines[0].contains("[REDACTED], what the"), "{}", lines[0]);
 
     let mut definition = publisher.definition(&id).unwrap();
     definition.filters[0].name = "piii".into();
@@ -868,7 +823,7 @@ async fn init_rejects_a_duplicate_filter() {
     let publisher = Publisher::with_root(&f.store, &f.publish_root, registry());
     let pii = filter("pii");
     let dup = publisher
-        .init(&f.original, &[pii.clone(), pii], &[], "session:test")
+        .init(&f.original, &[pii.clone(), pii])
         .await
         .unwrap_err();
     assert!(matches!(dup, PublishError::Input(_)), "{dup}");
@@ -1359,46 +1314,6 @@ async fn segments_drop_the_lines_outside_them() {
     assert_eq!(staged_lines(&f.publish_root, &id).len(), 5);
 }
 
-/// The candidates are every text value of the kept lines that no
-/// filter leaves out, in document order, each with the spans redacted
-/// in it merged.
-#[tokio::test]
-async fn candidates_are_the_disclosed_text_values_with_their_spans() {
-    let f = fixture_with(SYSTEM_SESSION);
-    let publisher = Publisher::with_root(&f.store, &f.publish_root, registry());
-    let id = stage(&publisher, &f.original, &[filter("system")]).await;
-    edit(&publisher, &id, |d| {
-        d.push_redact("/home/garrett", "system", "user:test", true);
-        d.push_segment("The lookup", &[(2, 4)], "user:test");
-    })
-    .await;
-
-    let candidates = publisher.candidates(&id).await.unwrap();
-    let keys: Vec<(u32, &str)> = candidates
-        .iter()
-        .map(|c| (c.line, c.pointer.as_str()))
-        .collect();
-    // Lines 1 and 5 are dropped by the segment; the command, the tool
-    // result's content and stdout, and the reply remain
-    assert_eq!(
-        keys,
-        [
-            (2, "/message/content/0/input/command"),
-            (3, "/message/content/0/content"),
-            (3, "/toolUseResult/stdout"),
-            (4, "/message/content/0/text"),
-        ],
-        "{candidates:#?}"
-    );
-    // The system filter's working-directory literal and the home
-    // directory redaction merge into one span
-    let command = &candidates[0];
-    assert_eq!(command.text, "ls /home/garrett/proj");
-    assert_eq!(command.spans, [(3, 20, true)]);
-    assert!(candidates[1].spans.is_empty(), "{candidates:#?}");
-    assert_eq!(candidates[3].spans, [(15, 32, true)]);
-}
-
 /// `apply` commits the staged session as a new session object with the
 /// redacted content and `origin`, and clears the staging directory and
 /// the definition.
@@ -1407,10 +1322,7 @@ async fn apply_commits_the_derived_session_and_clears_the_staging() {
     let f = fixture();
     let publisher = Publisher::with_root(&f.store, &f.publish_root, registry());
     let filters = [filter("pii"), filter("gitleaks")];
-    let init = publisher
-        .init(&f.original, &filters, &[], "session:test")
-        .await
-        .unwrap();
+    let init = publisher.init(&f.original, &filters).await.unwrap();
     edit(&publisher, &init.id, |d| {
         d.push_redact("fucking", "language", "user:test", false);
     })
@@ -1510,26 +1422,15 @@ async fn a_derived_publish_is_found_again_and_rewritten_only_when_stale() {
         &f.publish_root,
         rule_registry(filters_dir.path(), 1, "alice@[a-z.]+"),
     );
-    assert!(!publisher.needs_model(&filters, &[]).await.unwrap());
-    assert!(
-        publisher
-            .needs_model(&filters, &["Topic".to_string()])
-            .await
-            .unwrap()
-    );
-    let id = derived_id(&f.original.id, &filters, &[]);
-    assert_ne!(id, derived_id(&f.original.id, &filters, &["Topic".into()]));
-    assert_ne!(id, derived_id(&f.original.id, &[filter("pii")], &[]));
+    let id = derived_id(&f.original.id, &filters);
+    assert_ne!(id, derived_id(&f.original.id, &[filter("pii")]));
     let state = |publisher: &Publisher<'_>, original: &SessionRecord| {
-        let published = publisher.published(original, &filters, &[]).unwrap();
+        let published = publisher.published(original, &filters).unwrap();
         assert_eq!(published.id, id);
         published.state
     };
     let publish = async |publisher: &Publisher<'_>, original: &SessionRecord| {
-        let init = publisher
-            .init_derived(original, &filters, &[], "user:test")
-            .await
-            .unwrap();
+        let init = publisher.init(original, &filters).await.unwrap();
         assert_eq!(init.id, id);
         publisher.apply(&id, true).await.unwrap()
     };
@@ -1586,8 +1487,7 @@ async fn a_derived_publish_is_found_again_and_rewritten_only_when_stale() {
 async fn apply_refuses_a_hand_edited_staged_session() {
     let f = fixture();
     let publisher = Publisher::with_root(&f.store, &f.publish_root, registry());
-    let filters = [filter("llm-language")];
-    let id = stage(&publisher, &f.original, &filters).await;
+    let id = stage(&publisher, &f.original, &[]).await;
     let path = staged_file(&f.publish_root, &id);
     let staged = fs::read_to_string(&path).unwrap();
 
@@ -1619,98 +1519,18 @@ async fn apply_refuses_a_hand_edited_staged_session() {
     publisher.check(&id).await.unwrap();
 }
 
-/// The candidate text is each distinct disclosed value once, in order
-/// of first occurrence, divided into splits that `--split-files`
-/// writes one per file.
-#[tokio::test]
-async fn candidate_texts_are_each_distinct_value_once_in_splits() {
-    let f = fixture();
-    let publisher = Publisher::with_root(&f.store, &f.publish_root, registry());
-    let id = stage(&publisher, &f.original, &[]).await;
-    let candidates = publisher.candidates(&id).await.unwrap();
-    let texts = publisher.candidate_texts(&id).await.unwrap();
-    // "ok" is the tool result's content and the harness's stdout copy
-    assert_eq!(candidates.iter().filter(|c| c.text == "ok").count(), 2);
-    assert_eq!(texts.iter().filter(|t| *t == "ok").count(), 1);
-    let mut expected: Vec<&str> = Vec::new();
-    for c in &candidates {
-        if !expected.contains(&c.text.as_str()) {
-            expected.push(&c.text);
-        }
-    }
-    assert_eq!(texts, expected);
-    assert!(
-        texts.contains(&"Hello, what the fucking hell is this? Mail alice@example.com".to_string())
-    );
-
-    let total: usize = texts.iter().map(|t| candidate::encode_line(t).len()).sum();
-    let splits = candidate::splits(&texts, total / 2);
-    assert!(splits.len() >= 2, "{splits:#?}");
-    assert_eq!(splits.iter().flatten().count(), texts.len());
-    let dir = f.publish_root.join("candidate");
-    let paths = candidate::write_files(&dir, &splits).unwrap();
-    assert_eq!(paths.len(), splits.len());
-    let back: Vec<String> = paths
-        .iter()
-        .flat_map(|p| {
-            fs::read_to_string(p)
-                .unwrap()
-                .lines()
-                .map(|l| serde_json::from_str::<String>(l).unwrap())
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    assert_eq!(back, texts);
-}
-
-/// `init` adds a segment per description, without lines, attributed
-/// to the author; the staged session is unchanged until a segment has
-/// lines.
-#[tokio::test]
-async fn init_adds_segments_by_description() {
-    let f = fixture();
-    let publisher = Publisher::with_root(&f.store, &f.publish_root, registry());
-    let segments = ["The question".to_string(), "The reply".to_string()];
-    let id = publisher
-        .init(&f.original, &[], &segments, "session:s")
-        .await
-        .unwrap()
-        .id;
-    let definition = publisher.definition(&id).unwrap();
-    let added: Vec<(&str, String, &str)> = definition
-        .segments
-        .iter()
-        .map(|s| {
-            (
-                s.description.as_str(),
-                format_lines(&s.lines),
-                s.author.as_str(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        added,
-        [
-            ("The question", String::new(), "session:s"),
-            ("The reply", String::new(), "session:s"),
-        ]
-    );
-    let text = fs::read_to_string(publisher.staging().definition_file(&id)).unwrap();
-    assert!(
-        text.contains(r#"    [null, "The question", "session:s"],"#),
-        "{text}"
-    );
-    assert_eq!(staged_lines(&f.publish_root, &id).len(), 5);
-    assert_eq!(publisher.changes(&id).await.unwrap(), 0);
-}
-
 /// `apply` refuses a definition that changed nothing, with or without
 /// filters, unless forced, and a forced apply publishes the session as
 /// it is. A definition whose only change is the title is applied.
 #[tokio::test]
 async fn apply_requires_a_change_unless_forced() {
     let f = fixture();
-    let publisher = Publisher::with_root(&f.store, &f.publish_root, registry());
+    let filters_dir = tempfile::tempdir().unwrap();
+    let publisher = Publisher::with_root(
+        &f.store,
+        &f.publish_root,
+        rule_registry(filters_dir.path(), 1, "matches-nothing-[0-9]{9}"),
+    );
     let sessions = SessionStore::from(&f.store);
 
     let empty = stage(&publisher, &f.original, &[]).await;
@@ -1732,7 +1552,7 @@ async fn apply_requires_a_change_unless_forced() {
     assert_eq!(retitled.attrs.summary.title.as_deref(), Some("Retitled"));
     assert_eq!(sessions.iter().unwrap().count(), 2);
 
-    let filters = [filter("llm-language")];
+    let filters = [filter("rule")];
     let unchanged = stage(&publisher, &f.original, &filters).await;
     assert_eq!(publisher.changes(&unchanged).await.unwrap(), 0);
     let err = publisher.apply(&unchanged, false).await.unwrap_err();

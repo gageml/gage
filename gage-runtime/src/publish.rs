@@ -75,8 +75,6 @@ pub struct Contribution {
     pub spans: Vec<(TypedSet, Reason)>,
     /// Pattern sets whose matches are text redactions
     pub patterns: Vec<(Patterns, Reason)>,
-    /// Instruction text for the redaction agent
-    pub instructions: Vec<String>,
 }
 
 impl Contribution {
@@ -87,7 +85,6 @@ impl Contribution {
             && self.literals.is_empty()
             && self.spans.is_empty()
             && self.patterns.is_empty()
-            && self.instructions.is_empty()
     }
 }
 
@@ -105,7 +102,6 @@ pub(crate) fn types_module() -> Result<Module, ContextError> {
     m.function_meta(TaskPublishDef::remove_spans)?;
     m.function_meta(TaskPublishDef::literal_redact)?;
     m.function_meta(TaskPublishDef::pattern_redact)?;
-    m.function_meta(TaskPublishDef::agent_redact)?;
     m.function_meta(TaskPublishDef::debug)?;
     Ok(m)
 }
@@ -196,14 +192,6 @@ impl TaskPublishDef {
     fn pattern_redact(&self, patterns: RuneValue, reason: Ref<Reason>) -> Result<Self, VmError> {
         let patterns = patterns_of(&patterns)?;
         Ok(self.with(|c| c.patterns.push((patterns, *reason))))
-    }
-
-    /// Add `prompt` to the instructions the redaction agent applies to
-    /// the session's text.
-    #[rune::function(instance)]
-    fn agent_redact(&self, prompt: Ref<str>) -> Self {
-        let prompt = prompt.trim_end().to_string();
-        self.with(|c| c.instructions.push(prompt))
     }
 
     #[rune::function(protocol = DEBUG_FMT)]
@@ -510,9 +498,7 @@ mod tests {
                     .remove_values(Value::harness_record(), Reason::Scope)
                     .remove_spans(Span::harness_record(), Reason::Scope)
                     .literal_redact(Literal::pii(), Reason::Pii)
-                    .pattern_redact(#{ email: "[a-z]+@[a-z]+" }, Reason::Pii)
-                    .agent_redact("Remove every duck.\n\n");
-                publish().agent_redact("Then the geese.");
+                    .pattern_redact(#{ email: "[a-z]+@[a-z]+" }, Reason::Pii);
             }
             "#,
             None,
@@ -528,7 +514,6 @@ mod tests {
             c.patterns[0].0.matches("to ann@example"),
             [("email", "ann@example")]
         );
-        assert_eq!(c.instructions, ["Remove every duck.", "Then the geese."]);
     }
 
     #[tokio::test]
@@ -539,19 +524,17 @@ mod tests {
             pub fn main() {
                 let patterns = Patterns::from_gitleaks("[[rules]]\nid = \"k\"\nregex = '''key-[a-z]{4}'''\n");
                 let plain = #{ n: "[0-9]+" };
-                let prompt = "Keep this";
                 publish().pattern_redact(patterns, Reason::Secret);
                 publish().pattern_redact(plain, Reason::Pii);
-                publish().agent_redact(prompt);
                 publish().pattern_redact(patterns, Reason::Secret);
-                format!("{} {}", plain.n, prompt)
+                plain.n
             }
             "#,
             None,
         )
         .await;
         let text = value.borrow_string_ref().unwrap().to_string();
-        assert_eq!(text, "[0-9]+ Keep this");
+        assert_eq!(text, "[0-9]+");
         assert_eq!(c.patterns.len(), 3);
         assert_eq!(c.patterns[0].0.matches("a key-abcd"), [("k", "key-abcd")]);
         assert_eq!(c.patterns[1].0.matches("n 42"), [("n", "42")]);
@@ -626,15 +609,15 @@ mod tests {
     async fn params_come_from_the_publish_context() {
         let (c, _) = run(
             r#"
-            use gage::{params, publish};
+            use gage::{filter::Reason, params, publish};
             pub fn main() {
-                publish().agent_redact(format!("Also: {}", params().prompt));
+                publish().pattern_redact(#{ word: params().word }, Reason::Custom);
             }
             "#,
-            Some(json::json!({ "prompt": "ducks" })),
+            Some(json::json!({ "word": "ducks" })),
         )
         .await;
-        assert_eq!(c.instructions, ["Also: ducks"]);
+        assert_eq!(c.patterns[0].0.matches("two ducks"), [("word", "ducks")]);
     }
 
     #[tokio::test]

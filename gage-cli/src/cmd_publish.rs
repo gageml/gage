@@ -1,21 +1,21 @@
-//! `gage publish`: the pending-publish life cycle commands, and the
-//! publish of selected sessions through a coding agent when no
-//! subcommand is given.
+//! `gage publish`: the publish of selected sessions when no
+//! subcommand is given, and the pending-publish life cycle commands.
 //!
-//! `init` stages a pending publish per selected session and writes
-//! its definition file; `edit` and `refresh` rebuild the staged
-//! session from the file; `show` prints it; `candidate` prints the
-//! text open to redaction; `abort` and `apply` end the publish.
-//! `apply` is the only subcommand that writes the store. A run with
-//! `--batch` publishes each session under an id derived from the
-//! session and what the publish applies, and writes the store itself
-//! when no part of the publish needs a model. The original
+//! A run stages a pending publish per selected session, applies the
+//! filters to it, and writes it to the store. Each session is
+//! published under an id derived from the session and the filters, so
+//! a later run finds it again. With `--stage` a run stops after
+//! staging. `list`, `view`, `query`, and `show` read a pending
+//! publish; `edit` and `refresh` rebuild the staged session from its
+//! definition file; `abort` and `apply` end the publish. A run and
+//! `apply` are the only commands that write the store. The original
 //! sessions are resolved through `--native` and `--stored`, the way
 //! `gage scan` resolves sessions: a `--stored` session is used as is,
 //! and a native session is added to the store first so it has an
 //! object id and commit for `origin`.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io;
@@ -23,19 +23,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::slice;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::{Args, Subcommand};
 use cliclack as cli;
 use console::style;
-use gage_core::config::{Config, FilterConfig, gage_home};
+use gage_core::config::{Config, FilterConfig};
 use gage_core::style::IdHighlighter;
 use gage_core::uuid::short_uuid;
-use gage_publish::{
-    FilterEntry, Problem, PublishError, PublishedState, Publisher, Staging, TextEntry, candidate,
-};
+use gage_publish::{FilterEntry, Problem, PublishError, PublishedState, Publisher, Staging};
 use gage_registry::filter::{Filter, FilterDef, FilterRegistry, filter_source};
 use gage_registry::scanner::split_scanner_spec;
-use gage_session::{Driver, NativeSession, SkillMode, SkillSession, SourceOptions};
+use gage_session::{Driver, NativeSession, SourceOptions};
 use gage_store::url::parse_session_origin;
 use gage_store::{
     ExternalSessionRecord, SESSION_TYPE, SessionRecord, SessionStore, ShareStore, Store,
@@ -51,23 +50,20 @@ use tabled::{
 };
 
 use crate::author::resolve_author;
-use crate::cmd_note::value_cell;
 use crate::cmd_query::{self, QueryRunArgs};
 use crate::cmd_session::{self, ViewOptionArgs};
 use crate::cmd_tag::TAG_HELP;
 use crate::dialog::{self, DialogError, DialogResult};
 use crate::error::CliError;
 use crate::human::{count, format_elapsed_ms};
-use crate::model_prompt;
 use crate::progress;
 use crate::session_filter::{
-    FILTER_ARG_NAMES, SessionFilterArgs, SessionLine, SessionSelect, SessionSelectError,
-    native_session_lines, preview_sessions, select_sessions, stored_session_lines,
+    ProjectChoices, SINCE_HELP, SessionFilterArgs, SessionLine, SessionSelect, SessionSelectError,
+    preview_sessions, project_choices, select_sessions,
 };
 use crate::session_identity::environment_session_id;
 use crate::source;
 use crate::style::{self, IdKind};
-use crate::text_arg::text_value;
 
 #[derive(Args)]
 #[command(args_conflicts_with_subcommands = true)]
@@ -82,7 +78,10 @@ pub struct PublishArgs {
 #[derive(Args)]
 pub struct PublishRunArgs {
     /// Sessions to publish (ID or prefix)
-    #[arg(value_name = "SESSION", conflicts_with_all = FILTER_ARG_NAMES)]
+    ///
+    /// Without SESSION or a selection option, dialog prompts for a
+    /// project and every session of it is published.
+    #[arg(value_name = "SESSION", conflicts_with_all = SELECT_ARG_NAMES)]
     sessions: Vec<String>,
 
     /// Session source
@@ -100,88 +99,106 @@ pub struct PublishRunArgs {
     stored: bool,
 
     #[command(flatten)]
-    select: SessionFilterArgs,
+    select: PublishSelectArgs,
 
     /// Filter to apply (repeatable)
     #[arg(
         short,
         long,
         value_name = "FILTER",
+        conflicts_with = "no_filter",
         long_help = format!("Filter to apply (repeatable)\n\n{FILTER_HELP}")
     )]
     filter: Vec<String>,
 
-    /// Segment to add (repeatable)
-    ///
-    /// A segment starts without lines and drops nothing until segment
-    /// edit gives it lines.
-    #[arg(short = 't', long, value_name = "TEXT")]
-    segment: Vec<String>,
-
-    /// Description of publish for model
-    ///
-    /// Read from a file as @PATH. If omitted, dialog prompts for an
-    /// optional description.
-    #[arg(short, long, value_name = "TEXT")]
-    description: Option<String>,
+    /// Apply no filter
+    #[arg(long)]
+    no_filter: bool,
 
     /// Add to share (tag, ID, or prefix; repeatable)
     #[arg(
         long,
         value_name = "SHARE",
-        long_help = format!(
-            "Add to share (tag, ID, or prefix; repeatable)\n\n{SHARE_HELP} \
-             Passed to gage publish apply for each session."
-        )
+        conflicts_with = "stage",
+        long_help = format!("Add to share (tag, ID, or prefix; repeatable)\n\n{SHARE_HELP}")
     )]
     share: Vec<String>,
 
-    /// Model for session
+    /// Stage publishes and write nothing to store
     ///
-    /// If omitted, dialog prompts for a model.
-    #[arg(short, long)]
-    model: Option<String>,
-
-    /// Run without an interactive session
-    ///
-    /// Run without an interactive session. Each session is published
-    /// under an ID derived from session, filters, and segments. A
-    /// session published before with same inputs is written again
-    /// when it changed, left as it is when it did not, and skipped
-    /// when its published copy was removed. A coding agent runs
-    /// publish skill only when a filter, a segment, or a description
-    /// needs a model. Without it, an interactive agent session opens
-    /// with skill and arguments given.
-    #[arg(short, long)]
-    batch: bool,
+    /// Each session is staged as a pending publish. gage publish view
+    /// shows a pending publish, gage publish apply writes it, and
+    /// gage publish abort deletes it. A later run without --stage
+    /// stages each session again and writes it.
+    #[arg(long)]
+    stage: bool,
 
     /// Skip confirmation prompt
     ///
-    /// Without --model, model takes its default. Without
-    /// --description, none is given.
+    /// Without SESSION or a selection option, project of current
+    /// directory is published.
     #[arg(short, long)]
     yes: bool,
 
     /// Show available filters and exit
     #[arg(long, exclusive = true)]
     list_filters: bool,
+}
 
-    /// Additional arguments passed through to harness
-    #[arg(last = true, value_name = "ARGS")]
-    extra_args: Vec<String>,
+/// Names of the arg fields of [`PublishSelectArgs`], which the
+/// positional session list conflicts with.
+const SELECT_ARG_NAMES: &[&str] = &["project", "touches", "since"];
+
+/// The options that select the sessions of a run. Every session the
+/// options match is selected: a run has no default window and no
+/// default limit.
+#[derive(Args)]
+pub struct PublishSelectArgs {
+    /// Publish sessions of project (path or name)
+    ///
+    /// PROJECT is a project directory path (absolute, relative, or
+    /// ~-prefixed) or a project slug as shown by 'gage session list'.
+    #[arg(short = 'p', long, value_name = "PROJECT", allow_hyphen_values = true)]
+    project: Option<String>,
+
+    /// Limit sessions to a touched directory
+    ///
+    /// A session touches DIR when it wrote or read a file in DIR or
+    /// below it, or when it started in DIR.
+    #[arg(long, value_name = "DIR")]
+    touches: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_parser = crate::parse_duration,
+        help = "Limit sessions to those active within SINCE",
+        long_help = format!("Limit sessions to those active within SINCE\n\n{SINCE_HELP}"),
+    )]
+    since: Option<Duration>,
+}
+
+impl PublishSelectArgs {
+    fn is_empty(&self) -> bool {
+        self.project.is_none() && self.touches.is_none() && self.since.is_none()
+    }
+
+    /// The selection as the shared session filter reads it: every
+    /// session the options match, with a window only when `--since`
+    /// gives one.
+    fn filter(&self) -> SessionFilterArgs {
+        SessionFilterArgs {
+            project: self.project.clone(),
+            touches: self.touches.clone(),
+            since: self.since,
+            all: self.since.is_none(),
+            limit: None,
+            sample: None,
+        }
+    }
 }
 
 #[derive(Subcommand)]
 pub enum PublishCommand {
-    /// Stage a publish of selected sessions
-    ///
-    /// Stage a publish of selected sessions. Stages one pending
-    /// publish per session and prints its ID, the value the other
-    /// publish commands take as their SESSION argument. Named filters
-    /// run at once and their redactions are recorded in definition
-    /// file.
-    Init(Box<InitArgs>),
-
     /// List pending publish sessions
     List,
 
@@ -213,9 +230,7 @@ pub enum PublishCommand {
     /// nothing changes; file is kept as saved. With --check, reports
     /// each problem of definition file by line and makes no change
     /// instead. With --path, prints definition file path and makes no
-    /// change. With --title, sets published session title and
-    /// rebuilds without opening editor. With --redact, adds text
-    /// redactions from a file and rebuilds.
+    /// change.
     Edit(EditArgs),
 
     /// Rebuild a pending publish from its definition
@@ -226,19 +241,6 @@ pub enum PublishCommand {
     /// without an author takes author of this run. An invalid
     /// definition is reported and nothing changes.
     Refresh(RefreshArgs),
-
-    /// Print candidate text of a pending publish
-    ///
-    /// Print candidate text of a pending publish. Each distinct text
-    /// value of kept lines, with left-out values omitted, once, one
-    /// per line as a JSON string, in order of first occurrence. Text
-    /// is divided into splits bounded by --split, one per file with
-    /// --split-files. This is what a redaction agent reads. With
-    /// --instructions, prints redaction instructions of each filter as
-    /// markdown instead: a heading naming filter, then its
-    /// instructions with prompt given for it in place of its
-    /// placeholder.
-    Candidate(CandidateArgs),
 
     /// Abort pending publishes
     ///
@@ -255,74 +257,6 @@ pub enum PublishCommand {
     Apply(ApplyArgs),
 }
 
-#[derive(Args)]
-pub struct InitArgs {
-    /// Sessions to publish (ID or prefix)
-    #[arg(value_name = "SESSION", conflicts_with_all = FILTER_ARG_NAMES)]
-    sessions: Vec<String>,
-
-    /// Session source
-    #[arg(
-        id = "native",
-        short = 'N',
-        long = "native",
-        value_name = "SOURCE",
-        long_help = format!("Session source\n\n{}", source::SOURCE_HELP),
-        conflicts_with = "stored",
-    )]
-    native: Option<String>,
-
-    /// Publish stored sessions
-    #[arg(id = "stored", short = 'S', long = "stored")]
-    stored: bool,
-
-    #[command(flatten)]
-    select: SessionFilterArgs,
-
-    /// Filter to apply (repeatable)
-    #[arg(
-        short,
-        long,
-        value_name = "FILTER",
-        long_help = format!("Filter to apply (repeatable)\n\n{FILTER_HELP} A filter is required.")
-    )]
-    filter: Vec<String>,
-
-    /// Prepare session for a share (tag, ID, or prefix)
-    ///
-    /// Every filter share lists is selected at version share requires;
-    /// a filter whose definition does not satisfy that version is an
-    /// error. --filter adds to selection, and naming a selected filter
-    /// again changes nothing
-    #[arg(long = "for-share", value_name = "SHARE")]
-    for_share: Option<String>,
-
-    /// Segment to add (repeatable)
-    ///
-    /// A segment starts without lines and drops nothing until
-    /// definition gives it lines.
-    #[arg(short = 't', long, value_name = "TEXT")]
-    segment: Vec<String>,
-
-    /// Derive publish ID from session and filters
-    ///
-    /// ID is derived from session, filters, and segments. Apply then
-    /// writes session an earlier publish of same inputs
-    /// wrote, in place of a new one. A session whose published copy is
-    /// current, and one whose published copy was removed, is not
-    /// staged.
-    #[arg(long)]
-    derive_id: bool,
-
-    /// Skip confirmation prompt
-    #[arg(short, long)]
-    yes: bool,
-
-    /// Show available filters and exit
-    #[arg(long, exclusive = true)]
-    list_filters: bool,
-}
-
 /// The paragraph `--share` options share on what adding to a share
 /// means.
 const SHARE_HELP: &str = "A share holds published sessions. Each named share's filter \
@@ -332,8 +266,7 @@ session is linked to each share after it is written.";
 /// The paragraph `--filter` options share on what a filter argument
 /// is.
 const FILTER_HELP: &str = "A filter name; see --list-filters. A trailing #{..} overrides filter \
-params, as llm-pii#{ prompt: \"Watch for hosts.\" }. A filter whose name starts with llm- \
-contributes instructions a model applies to session text.";
+params, as name#{ key: \"value\" }. Without --filter, every filter is applied.";
 
 #[derive(Args)]
 pub struct ViewArgs {
@@ -378,35 +311,6 @@ pub struct EditArgs {
     /// the absolute path of the definition file on standard output.
     #[arg(long, conflicts_with = "check")]
     path: bool,
-
-    /// Set published session title
-    ///
-    /// Set published session title and rebuild without opening
-    /// editor. Read from a file as @PATH.
-    #[arg(long, value_name = "TEXT", conflicts_with_all = ["check", "path"])]
-    title: Option<String>,
-
-    /// Add text redactions from a file
-    ///
-    /// Add text redactions read as JSON from @PATH, or from standard
-    /// input as -. Each row is [text, reason], [text, reason, mark],
-    /// or [text, reason, author, mark]. A missing author takes edit
-    /// author; a missing mark keeps the marker. An exact duplicate of
-    /// a recorded row is skipped.
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["check", "path"])]
-    redact: Option<String>,
-
-    /// Author for rows this edit writes
-    ///
-    /// Author for rows this edit writes, as given. Without it the
-    /// session or user is used. A row that already names an author
-    /// keeps it.
-    #[arg(long, value_name = "AUTHOR")]
-    author: Option<String>,
-
-    /// Skip confirmation prompt
-    #[arg(short, long)]
-    yes: bool,
 }
 
 #[derive(Args)]
@@ -419,49 +323,6 @@ pub struct RefreshArgs {
     #[arg(short, long)]
     yes: bool,
 }
-
-#[derive(Args)]
-pub struct CandidateArgs {
-    /// Pending publish session to list (ID or prefix)
-    #[arg(value_name = "SESSION")]
-    session: String,
-
-    /// Bytes per split (default 400000)
-    ///
-    /// Candidate text is each distinct text value once, one per line as
-    /// a JSON string. A split closes when its next line would carry it
-    /// past this size, and a line larger than this size is a split by
-    /// itself. In standard output a line holding null marks a boundary
-    /// between splits.
-    #[arg(long, value_name = "BYTES")]
-    split: Option<usize>,
-
-    /// Write splits to files and print their paths
-    ///
-    /// Files are named 000001.jsonl onward in tmp/candidate/SESSION_ID
-    /// under Gage home unless --split-files-dir names a directory. Split
-    /// files already in that directory are removed first.
-    #[arg(long)]
-    split_files: bool,
-
-    /// Directory for split files
-    ///
-    /// Default is tmp/candidate/SESSION_ID under Gage home. Implies
-    /// --split-files.
-    #[arg(long, value_name = "DIR")]
-    split_files_dir: Option<PathBuf>,
-
-    /// Print redaction instructions of each filter
-    ///
-    /// Print redaction instructions of each filter as markdown and
-    /// exit. Instructions are what a redaction agent applies to
-    /// candidate text.
-    #[arg(long, conflicts_with_all = ["split", "split_files", "split_files_dir"])]
-    instructions: bool,
-}
-
-/// Bytes per candidate split when `--split` is not given.
-const DEFAULT_SPLIT_BYTES: usize = 400_000;
 
 #[derive(Args)]
 pub struct AbortArgs {
@@ -517,7 +378,6 @@ pub async fn run(args: PublishArgs) -> Result<(), CliError> {
         return publish_sessions(args.run_args).await;
     };
     match command {
-        PublishCommand::Init(args) => init(*args).await,
         PublishCommand::List => list(),
         PublishCommand::View(args) => {
             cmd_session::view_pending(args.session.as_deref(), &args.view).await
@@ -526,192 +386,107 @@ pub async fn run(args: PublishArgs) -> Result<(), CliError> {
         PublishCommand::Show(args) => show(args),
         PublishCommand::Edit(args) => edit(args).await,
         PublishCommand::Refresh(args) => refresh(args).await,
-        PublishCommand::Candidate(args) => candidate(args).await,
         PublishCommand::Abort(args) => abort(args),
         PublishCommand::Apply(args) => apply(args).await,
     }
 }
 
-/// Publish the selected sessions through the default driver's
-/// harness. The dialog shows the inputs given, asks for a
-/// description and a model, and
-/// spells the inputs as skill arguments; the skill session runs after
-/// it, since the harness owns the terminal from then on.
+/// Publish the selected sessions. The filters, the shares, and a
+/// session selection given by argument are resolved before the dialog
+/// opens, so a bad argument fails without a prompt. Without a
+/// selection the dialog asks for a project. Nothing is written before
+/// the confirmation. After it each session is staged under the id
+/// derived from it and the filters, and written, so a session
+/// published before is found again: one that is current is left as it
+/// is, one that was removed stays removed, and the rest are published.
+/// Every session found or published is placed in the shares given.
+/// With `--stage` each session is staged and nothing is written.
 async fn publish_sessions(args: PublishRunArgs) -> Result<(), CliError> {
     let fail = |e: String| CliError::message(format!("gage publish: {e}"));
     if args.list_filters {
         list_filters(&FilterRegistry::load());
         return Ok(());
     }
-    check_run_args(&args).map_err(fail)?;
-    if args.batch {
-        return publish_batch(args).await;
-    }
-    let registry = FilterRegistry::load();
-    let config = Config::load().map_err(|e| fail(e.to_string()))?;
-    let specs = resolve_filter_specs("gage publish", &registry, &args.filter)?;
-    let segments = args
-        .segment
-        .iter()
-        .map(|text| {
-            text_value("gage publish", "--segment", text)
-                .map(|t| t.trim_end().to_string())
-                .map_err(|e| fail(e.to_string()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let description = args
-        .description
-        .as_deref()
-        .map(|text| {
-            text_value("gage publish", "--description", text)
-                .map(|t| t.trim().to_string())
-                .map_err(|e| fail(e.to_string()))
-        })
-        .transpose()?;
-    let store = Store::open(&gage_store::store_path()).map_err(|e| fail(e.to_string()))?;
-    let shares = resolve_shares("gage publish", &store, &args.share)?;
-
-    let mut setup: Option<PublishSetup> = None;
-    dialog::run_async("Publish sessions", || async {
-        if !shares.is_empty() {
-            dialog::step_list("Shares", shares.iter().map(|s| short_uuid(s).to_string()))?;
-        }
-        let ids = if selects_sessions(&args) {
-            preview_selection(&args, &store).await?
-        } else {
-            Vec::new()
-        };
-        if !specs.is_empty() {
-            select_filters(&config.filters, &specs)?;
-        }
-        if !segments.is_empty() {
-            dialog::step_list("Segments", segments.iter().map(|s| value_cell(s)))?;
-        }
-        let description = description_step(description, args.yes)?;
-        let model = model_prompt::model_step("gage publish", args.model.as_deref(), args.yes)?;
-        if !args.yes {
-            dialog::usage_notice(usage_notice(false))?;
-            dialog::confirm(false, true)?;
-        }
-        let inputs = SkillInputs {
-            description: description.as_deref(),
-            segments: &segments,
-            derived: false,
-        };
-        setup = Some(PublishSetup {
-            skill_args: skill_args(&args, &inputs, &ids),
-            model,
-        });
-        Ok(DialogResult::from("Starting publish session"))
-    })
-    .await?;
-    let Some(setup) = setup else {
-        return Ok(());
-    };
-    let session = SkillSession {
-        name: "Publish sessions",
-        skill: "publish",
-        args: &setup.skill_args,
-        model: setup.model.as_deref(),
-        extra_args: &args.extra_args,
-        mode: SkillMode::Interactive,
-    };
-    source::run_skill_session("gage publish", &session)
-}
-
-/// Publish the selected sessions to completion. Each session is
-/// published under the id derived from it and from the filters and
-/// segments given, so a session published before is found again: one
-/// that is current is left as it is, one that was removed stays
-/// removed, and the rest are published. Every session found or
-/// published is placed in the shares given. The publish runs in this
-/// process when nothing in it needs a model. When a filter contributes
-/// redaction instructions, or a segment or a description is given,
-/// the harness runs the publish skill over the sessions left to
-/// publish.
-async fn publish_batch(args: PublishRunArgs) -> Result<(), CliError> {
-    let fail = |e: String| CliError::message(format!("gage publish: {e}"));
     let store = Store::open(&gage_store::store_path()).map_err(|e| fail(e.to_string()))?;
     let publisher = Publisher::new(&store, FilterRegistry::load());
     let registry = publisher.filters();
     let config = Config::load().map_err(|e| fail(e.to_string()))?;
-    let specs = resolve_filter_specs("gage publish", registry, &args.filter)?;
-    let segments = args
-        .segment
+    let filter_args = filter_args(registry, &args);
+    let specs = resolve_filter_specs("gage publish", registry, &filter_args)?;
+    let filters: Vec<FilterEntry> = selected_filters(&config.filters, &specs)
+        .map_err(fail)?
         .iter()
-        .map(|text| {
-            text_value("gage publish", "--segment", text)
-                .map(|t| t.trim_end().to_string())
-                .map_err(|e| fail(e.to_string()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let description = args
-        .description
-        .as_deref()
-        .map(|text| {
-            text_value("gage publish", "--description", text)
-                .map(|t| t.trim().to_string())
-                .map_err(|e| fail(e.to_string()))
-        })
-        .transpose()?;
+        .map(FilterEntry::from_filter)
+        .collect();
     let shares = resolve_shares("gage publish", &store, &args.share)?;
-    let originals = resolve_originals(
-        &store,
-        args.native.as_deref(),
-        args.stored,
-        &args.sessions,
-        &args.select,
-    )
-    .await?;
-    let author = default_author();
+    let applied = publisher.applied(&filters);
+    for share in &shares {
+        ShareStore::from(&store)
+            .accepts(share, "a published session", &applied)
+            .map_err(|e| fail(e.to_string()))?;
+    }
+    let source = SessionSource {
+        store: &store,
+        native: args.native.as_deref(),
+        stored: args.stored,
+    };
+    let given = if selects_sessions(&args) {
+        let originals = resolve_originals(&source, &args.sessions, &args.select.filter())
+            .await
+            .map_err(fail)?;
+        Some(originals)
+    } else {
+        None
+    };
 
-    let mut setup: Option<PublishSetup> = None;
     dialog::run_async("Publish sessions", || async {
+        let originals = match given {
+            Some(originals) => originals,
+            None => {
+                let select = PublishSelectArgs {
+                    project: project_step(&source, args.yes).await?,
+                    touches: None,
+                    since: None,
+                };
+                resolve_originals(&source, &[], &select.filter())
+                    .await
+                    .map_err(DialogError::Failed)?
+            }
+        };
+        originals.preview()?;
+        if filters.is_empty() {
+            dialog::step_none("Filters")?;
+        } else {
+            dialog::step_list("Filters", filters.iter().map(|f| f.name.clone()))?;
+        }
         if !shares.is_empty() {
             dialog::step_list("Shares", shares.iter().map(|s| short_uuid(s).to_string()))?;
         }
-        originals.preview()?;
-        let filters: Vec<FilterEntry> = if specs.is_empty() {
-            Vec::new()
-        } else {
-            select_filters(&config.filters, &specs)?
-                .iter()
-                .map(FilterEntry::from_filter)
-                .collect()
-        };
-        if !segments.is_empty() {
-            dialog::step_list("Segments", segments.iter().map(|s| value_cell(s)))?;
-        }
-        let needs_model = description.is_some()
-            || publisher
-                .needs_model(&filters, &segments)
-                .await
-                .map_err(|e| DialogError::Failed(e.to_string()))?;
-        let model = if needs_model {
-            if let Some(description) = &description {
-                dialog::step_value("Description", value_cell(description))?;
-            }
-            let model = model_prompt::model_step("gage publish", args.model.as_deref(), args.yes)?;
-            if !args.yes {
-                dialog::usage_notice(usage_notice(true))?;
-            }
-            model
-        } else {
-            None
-        };
         dialog::confirm(args.yes, true)?;
 
-        let batch = Batch {
+        let run = Run {
             publisher: &publisher,
             shares: &shares,
             filters: &filters,
-            segments: &segments,
-            author: &author,
+            stage: args.stage,
         };
-        let tally = batch
-            .run(originals.into_stored(&store), !needs_model)
+        let label = if args.stage {
+            "Staging sessions"
+        } else {
+            "Publishing sessions"
+        };
+        let tally = progress::busy_async(label, run.run(originals.into_stored(&store)))
             .await
             .map_err(DialogError::Failed)?;
+        if tally.staged + tally.published > 0 && !tally.changes.is_empty() {
+            dialog::step_list(
+                "Changes",
+                tally
+                    .changes
+                    .iter()
+                    .map(|(name, n)| format!("{name}: {}", count(*n, "change"))),
+            )?;
+        }
         if tally.removed > 0 {
             cli::log::info(format!(
                 "Skipped {} removed after an earlier publish",
@@ -719,71 +494,56 @@ async fn publish_batch(args: PublishRunArgs) -> Result<(), CliError> {
             ))?;
         }
         if tally.interrupted {
-            return Err(dialog::partial(
-                "Published",
-                tally.published,
-                tally.published + tally.pending.len(),
-                "session",
-            ));
-        }
-        if needs_model && !tally.pending.is_empty() {
-            let inputs = SkillInputs {
-                description: description.as_deref(),
-                segments: &segments,
-                derived: true,
+            let (verb, done) = if args.stage {
+                ("Staged", tally.staged)
+            } else {
+                ("Published", tally.published)
             };
-            let outro = format!("Publishing {}", count(tally.pending.len(), "session"));
-            setup = Some(PublishSetup {
-                skill_args: skill_args(&args, &inputs, &tally.pending),
-                model,
-            });
-            return Ok(DialogResult::from(outro));
+            return Err(dialog::partial(verb, done, done + tally.left, "session"));
         }
-        Ok(DialogResult::from(tally.outro()))
+        Ok(DialogResult::from(tally.outro(args.stage)))
     })
-    .await?;
-    let Some(setup) = setup else {
-        return Ok(());
-    };
-    let session = SkillSession {
-        name: "Publish sessions",
-        skill: "publish",
-        args: &setup.skill_args,
-        model: setup.model.as_deref(),
-        extra_args: &args.extra_args,
-        mode: SkillMode::Batch,
-    };
-    source::run_skill_session("gage publish", &session)
+    .await
 }
 
-/// The inputs of a batch publish that hold for every session.
-struct Batch<'a> {
+/// The inputs of a run that hold for every session.
+struct Run<'a> {
     publisher: &'a Publisher<'a>,
     /// Resolved share ids every found or published session joins
     shares: &'a [String],
     filters: &'a [FilterEntry],
-    segments: &'a [String],
-    author: &'a str,
+    /// Leave each staged publish pending
+    stage: bool,
 }
 
-/// What a batch publish did with the sessions it was given.
+/// What a run did with the sessions it was given.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct BatchTally {
-    /// Sessions published now
+struct Tally {
+    /// Sessions written to the store now
     published: usize,
+    /// Sessions staged and left pending
+    staged: usize,
     /// Sessions found published and current
     current: usize,
     /// Sessions whose published copy was removed
     removed: usize,
-    /// Stored ids of the sessions left to publish
-    pending: Vec<String>,
+    /// Sessions an interrupted run did not reach
+    left: usize,
+    /// The change records of the sessions staged, by filter name
+    changes: BTreeMap<String, usize>,
     /// The run stopped on an interrupt with sessions left
     interrupted: bool,
 }
 
-impl BatchTally {
-    fn outro(&self) -> String {
-        let mut text = format!("Published {}", count(self.published, "session"));
+impl Tally {
+    /// The closing line of a run that staged only, or of one that
+    /// published.
+    fn outro(&self, stage: bool) -> String {
+        let mut text = if stage {
+            format!("Staged {}", count(self.staged, "session"))
+        } else {
+            format!("Published {}", count(self.published, "session"))
+        };
         if self.current > 0 {
             text.push_str(&format!("; {} already current", self.current));
         }
@@ -791,32 +551,26 @@ impl BatchTally {
     }
 }
 
-impl Batch<'_> {
-    /// Take each of `originals` through the publish. Every share is
-    /// checked against what the publish applies before anything is
-    /// written. A session whose published copy was removed is counted
-    /// and left alone. One found current is placed in the shares. The
-    /// rest are published and placed in the shares when `publish` is
-    /// set, and are otherwise returned as pending.
+impl Run<'_> {
+    /// Take each of `originals` through the publish. A session whose
+    /// published copy was removed is counted and left alone. One found
+    /// current is placed in the shares. Each of the rest is staged,
+    /// and then written and placed in the shares unless the run only
+    /// stages.
     async fn run(
         &self,
         originals: impl Iterator<Item = Result<SessionRecord, String>>,
-        publish: bool,
-    ) -> Result<BatchTally, String> {
-        let store_shares = ShareStore::from(self.publisher.store());
-        let applied = self.publisher.applied(self.filters);
-        for share in self.shares {
-            store_shares
-                .accepts(share, "a published session", &applied)
-                .map_err(|e| e.to_string())?;
+    ) -> Result<Tally, String> {
+        let mut tally = Tally::default();
+        for filter in self.filters {
+            tally.changes.insert(filter.name.clone(), 0);
         }
-        let mut tally = BatchTally::default();
         let mut stale: Vec<SessionRecord> = Vec::new();
         for original in originals {
             let original = original?;
             let found = self
                 .publisher
-                .published(&original, self.filters, self.segments)
+                .published(&original, self.filters)
                 .map_err(|e| e.to_string())?;
             match found.state {
                 PublishedState::Removed => tally.removed += 1,
@@ -827,30 +581,33 @@ impl Batch<'_> {
                 PublishedState::Absent | PublishedState::Stale => stale.push(original),
             }
         }
-        if !publish {
-            tally.pending = stale.into_iter().map(|r| r.id).collect();
-            return Ok(tally);
-        }
         let mut left = stale.into_iter();
         for original in left.by_ref() {
             if dialog::interrupted() {
                 tally.interrupted = true;
-                tally.pending.push(original.id);
+                tally.left += 1;
                 break;
             }
+            let at = |e: PublishError| format!("{}: {e}", short_uuid(&original.id));
             let init = self
                 .publisher
-                .init_derived(&original, self.filters, self.segments, self.author)
+                .init(&original, self.filters)
                 .await
-                .map_err(|e| format!("{}: {e}", short_uuid(&original.id)))?;
-            self.publisher
-                .apply(&init.id, true)
-                .await
-                .map_err(|e| format!("{}: {e}", short_uuid(&original.id)))?;
+                .map_err(at)?;
+            for (author, n) in self.publisher.recorded_changes(&init.id).map_err(at)? {
+                if let Some(name) = author.strip_prefix("filter:") {
+                    *tally.changes.entry(name.to_string()).or_insert(0) += n;
+                }
+            }
+            if self.stage {
+                tally.staged += 1;
+                continue;
+            }
+            self.publisher.apply(&init.id, true).await.map_err(at)?;
             self.place(&init.id)?;
             tally.published += 1;
         }
-        tally.pending.extend(left.map(|r| r.id));
+        tally.left += left.count();
         Ok(tally)
     }
 
@@ -867,101 +624,16 @@ impl Batch<'_> {
     }
 }
 
-/// What the dialog settled for the skill session
-struct PublishSetup {
-    skill_args: Vec<String>,
-    model: Option<String>,
-}
-
-/// The "Description" step: the given description is shown, `yes`
-/// without one gives none, and otherwise an optional prompt asks.
-fn description_step(given: Option<String>, yes: bool) -> Result<Option<String>, DialogError> {
-    match given {
-        Some(description) => {
-            dialog::step_value("Description", value_cell(&description))?;
-            Ok(Some(description))
-        }
-        None if yes => Ok(None),
-        None => {
-            let text: String = cli::input("Description")
-                .placeholder("What do you want to publish? (optional)")
-                .required(false)
-                .interact()?;
-            let text = text.trim();
-            Ok((!text.is_empty()).then(|| text.to_string()))
-        }
-    }
-}
-
-/// The inputs the dialog settled that `PublishRunArgs` does not hold
-/// in the form the skill receives.
-struct SkillInputs<'a> {
-    description: Option<&'a str>,
-    /// The `--segment` values with `@PATH` read
-    segments: &'a [String],
-    /// The ids are stored sessions to publish under derived ids
-    derived: bool,
-}
-
-/// The skill's arguments: the `--description` option the skill reads
-/// itself, the `gage publish init` options that spell the inputs
-/// given, the `--share` options the skill passes to `gage publish
-/// apply`, then the selected session ids. The source comes ahead of
-/// the ids, so they read against it; a session selection is already
-/// resolved to ids, so no selection option is passed. A batch publish
-/// passes stored ids and `--derive-id`, whatever source they came
-/// from.
-fn skill_args(args: &PublishRunArgs, inputs: &SkillInputs<'_>, ids: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    if let Some(description) = inputs.description {
-        out.extend(["--description".to_string(), description.to_string()]);
-    }
-    if inputs.derived {
-        out.extend(["--stored".to_string(), "--derive-id".to_string()]);
-    } else if args.stored {
-        out.push("--stored".to_string());
-    } else if let Some(source) = &args.native {
-        out.extend(["--native".to_string(), source.clone()]);
-    }
-    for spec in &args.filter {
-        out.extend(["--filter".to_string(), spec.clone()]);
-    }
-    for text in inputs.segments {
-        out.extend(["--segment".to_string(), text.clone()]);
-    }
-    for share in &args.share {
-        out.extend(["--share".to_string(), share.clone()]);
-    }
-    out.extend(ids.iter().cloned());
-    out
-}
-
-/// The notice before the confirmation: an interactive session is
-/// started, or the publish runs to completion with `--batch`.
-fn usage_notice(batch: bool) -> &'static str {
-    if batch {
-        "You are about to publish sessions using the selected model. Standard token usage \
-         applies."
+/// The `--filter` values of a run: those given, none with
+/// `--no-filter`, and otherwise every filter of the registry.
+fn filter_args(registry: &FilterRegistry, args: &PublishRunArgs) -> Vec<String> {
+    if args.no_filter {
+        Vec::new()
+    } else if args.filter.is_empty() {
+        registry.names().iter().map(|n| n.to_string()).collect()
     } else {
-        "You are about to start an interactive session to publish sessions. Standard token \
-         usage applies for the selected model."
+        args.filter.clone()
     }
-}
-
-/// The filters the `--filter` values select, shown as the `Filters`
-/// step. With none given, the selection fails.
-fn select_filters<'a>(
-    config: &FilterConfig,
-    specs: &'a [ResolvedSpec<'a>],
-) -> Result<Vec<Filter<'a>>, DialogError> {
-    if specs.is_empty() {
-        return Err(DialogError::Failed(
-            "A filter is required; see --list-filters".to_string(),
-        ));
-    }
-    let filters = selected_filters(config, specs).map_err(DialogError::Failed)?;
-    dialog::step_list("Filters", filters.iter().map(|f| f.def.name.clone()))?;
-    Ok(filters)
 }
 
 /// The filters `specs` select, in the order given.
@@ -972,62 +644,61 @@ fn selected_filters<'a>(
     specs.iter().map(|spec| spec.filter(config)).collect()
 }
 
-/// The rule clap does not express: `--batch` runs without a session
-/// to ask in, so it needs a session selection and a filter or a
-/// segment. An interactive run takes whatever is given.
-fn check_run_args(args: &PublishRunArgs) -> Result<(), String> {
-    if !args.batch {
-        return Ok(());
-    }
-    if !selects_sessions(args) {
-        return Err("--batch requires a session selection".to_string());
-    }
-    if args.filter.is_empty() && args.segment.is_empty() {
-        return Err("--batch requires a filter or segment".to_string());
-    }
-    Ok(())
-}
-
-/// A positional session or a filter axis was given.
+/// A positional session or a selection option was given.
 fn selects_sessions(args: &PublishRunArgs) -> bool {
     !args.sessions.is_empty() || !args.select.is_empty()
 }
 
-/// The `Sessions` step for a selection, after the `Source` step when
-/// the sessions are native. Returns the selected ids: stored ids for
-/// `--stored`, native ids otherwise.
-async fn preview_selection(
-    args: &PublishRunArgs,
-    store: &Store,
-) -> Result<Vec<String>, DialogError> {
-    let select = if args.stored {
-        SessionSelect::Stored(store)
-    } else {
-        SessionSelect::Native(args.native.as_deref())
-    };
-    let ids = select_sessions(select, &args.sessions, &args.select)
+/// The "Project" step of a run given no session and no selection
+/// option: a prompt over the projects the source holds sessions for,
+/// with the project of the current directory selected, and a choice
+/// that takes every project. `yes` takes the project of the current
+/// directory without asking and fails when it holds no session.
+/// Returns the project, or `None` for every project.
+async fn project_step(
+    source: &SessionSource<'_>,
+    yes: bool,
+) -> Result<Option<String>, DialogError> {
+    let choices = project_choices(source.select())
         .await
         .map_err(SessionSelectError::into_dialog_error)?;
-    if ids.is_empty() {
-        return Err(DialogError::Failed(
-            "No sessions matched the selection".to_string(),
-        ));
+    if choices.projects.is_empty() {
+        return Err(DialogError::Failed("No sessions to publish".to_string()));
     }
-    if args.stored {
-        let lines =
-            stored_session_lines(store, &ids).map_err(|e| DialogError::Failed(e.to_string()))?;
-        preview_sessions(&lines, IdKind::Gage, None)?;
-        return Ok(ids);
+    if yes {
+        let Some(current) = choices.current.clone() else {
+            return Err(DialogError::Failed(
+                "Current directory is not a project with sessions; give SESSION or --project"
+                    .to_string(),
+            ));
+        };
+        dialog::step_value("Project", choices.label(&current))?;
+        return Ok(Some(current));
     }
-    let registry = source::driver_registry();
-    let (driver, spec) =
-        source::resolve_source(&registry, args.native.as_deref()).map_err(DialogError::Failed)?;
-    dialog::step_value("Source", source::describe_source(driver.as_ref(), &spec))?;
-    let lines = native_session_lines(args.native.as_deref(), &ids)
-        .await
-        .map_err(|e| DialogError::Failed(format!("{e}")))?;
-    preview_sessions(&lines, IdKind::Native, None)?;
-    Ok(ids)
+    let mut prompt = cli::select("Project").filter_mode();
+    for slug in project_order(&choices) {
+        let hint = if choices.current.as_ref() == Some(slug) {
+            "current directory"
+        } else {
+            ""
+        };
+        prompt = prompt.item(Some(slug.clone()), choices.label(slug), hint);
+    }
+    prompt = prompt.item(None, "All projects", "");
+    if let Some(current) = &choices.current {
+        prompt = prompt.initial_value(Some(current.clone()));
+    }
+    Ok(prompt.interact()?)
+}
+
+/// The projects in the order the prompt lists them: the project of
+/// the current directory first, then the rest in slug order.
+fn project_order(choices: &ProjectChoices) -> Vec<&String> {
+    let current = choices.current.as_ref();
+    current
+        .into_iter()
+        .chain(choices.projects.iter().filter(|p| Some(*p) != current))
+        .collect()
 }
 
 /// List the pending publish working trees, read from the file system,
@@ -1127,141 +798,6 @@ fn origin_cell(origin: &str, highlighter: &IdHighlighter) -> String {
     format!("{} {}", highlighter.short(id), console::style(commit).dim())
 }
 
-/// Stage a publish per selected session after confirmation. The
-/// sessions and filters are resolved before the dialog opens,
-/// so a bad argument fails without a prompt, and a native session is
-/// added to the store only after the user confirms. The dialog
-/// previews and confirms; it prompts for nothing, so a run without a
-/// filter fails.
-async fn init(args: InitArgs) -> Result<(), CliError> {
-    let fail = |e: String| CliError::message(format!("gage publish init: {e}"));
-    if args.list_filters {
-        list_filters(&FilterRegistry::load());
-        return Ok(());
-    }
-    check_init_args(&args).map_err(fail)?;
-    let store = Store::open(&gage_store::store_path()).map_err(|e| fail(e.to_string()))?;
-    let publisher = Publisher::new(&store, FilterRegistry::load());
-    let registry = publisher.filters();
-    let config = Config::load().map_err(|e| fail(e.to_string()))?;
-    let mut filter_args = args.filter.clone();
-    if let Some(share) = &args.for_share {
-        for name in filters_for_share("gage publish init", &store, registry, share)? {
-            let named = filter_args
-                .iter()
-                .any(|spec| split_scanner_spec(spec).0 == name);
-            if !named {
-                filter_args.push(name);
-            }
-        }
-    }
-    let specs = resolve_filter_specs("gage publish init", registry, &filter_args)?;
-    let segments = args
-        .segment
-        .iter()
-        .map(|text| {
-            text_value("gage publish init", "--segment", text)
-                .map(|t| t.trim_end().to_string())
-                .map_err(|e| fail(e.to_string()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let originals = resolve_originals(
-        &store,
-        args.native.as_deref(),
-        args.stored,
-        &args.sessions,
-        &args.select,
-    )
-    .await?;
-    let author = default_author();
-
-    let title = if originals.len() == 1 {
-        "Publish session"
-    } else {
-        "Publish sessions"
-    };
-    dialog::run_async(title, || async {
-        originals.preview()?;
-        let filters: Vec<FilterEntry> = select_filters(&config.filters, &specs)?
-            .iter()
-            .map(FilterEntry::from_filter)
-            .collect();
-        if !segments.is_empty() {
-            dialog::step_list("Segments", segments.iter().map(|s| value_cell(s)))?;
-        }
-        dialog::confirm(args.yes, true)?;
-        let total = originals.len();
-        let mut staged: Vec<String> = Vec::new();
-        for original in originals.into_stored(&store) {
-            let stage = async {
-                let record_of = original?;
-                if args.derive_id {
-                    let found = publisher
-                        .published(&record_of, &filters, &segments)
-                        .map_err(|e| e.to_string())?;
-                    let skipped = match found.state {
-                        PublishedState::Current => Some("is published and current"),
-                        PublishedState::Removed => Some("was removed after an earlier publish"),
-                        PublishedState::Absent | PublishedState::Stale => None,
-                    };
-                    if let Some(why) = skipped {
-                        cli::log::info(format!(
-                            "Session {} {why}; not staged",
-                            short_uuid(&record_of.id)
-                        ))
-                        .map_err(|e| e.to_string())?;
-                        return Ok(None);
-                    }
-                }
-                let outcome = if args.derive_id {
-                    publisher
-                        .init_derived(&record_of, &filters, &segments, &author)
-                        .await
-                } else {
-                    publisher
-                        .init(&record_of, &filters, &segments, &author)
-                        .await
-                }
-                .map_err(|e| e.to_string())?;
-                cli::log::info(format!(
-                    "Staged publish {} of session {}",
-                    short_uuid(&outcome.id),
-                    short_uuid(&record_of.id)
-                ))
-                .map_err(|e| e.to_string())?;
-                report_filter_redactions(&publisher, &outcome.id)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                Ok::<Option<String>, String>(Some(outcome.id))
-            };
-            match stage.await {
-                Ok(Some(id)) => staged.push(id),
-                Ok(None) => {}
-                Err(e) if staged.is_empty() => return Err(DialogError::Failed(e)),
-                Err(e) => {
-                    cli::log::error(e)?;
-                    return Err(dialog::partial("Staged", staged.len(), total, "publish"));
-                }
-            }
-        }
-        Ok(match staged.as_slice() {
-            [id] => format!("Staged publish {}", short_uuid(id)),
-            _ => format!("Staged {}", count(staged.len(), "publish")),
-        }
-        .into())
-    })
-    .await
-}
-
-/// The rule clap does not express: a session or a selection option is
-/// required.
-fn check_init_args(args: &InitArgs) -> Result<(), String> {
-    if args.sessions.is_empty() && args.select.is_empty() {
-        return Err("SESSION or a selection option is required".to_string());
-    }
-    Ok(())
-}
-
 /// The author of what this run writes: the session this process's
 /// environment names, as a harness sets it for the commands a session
 /// runs, as `session:<id>`, else the user.
@@ -1269,16 +805,6 @@ fn default_author() -> String {
     match environment_session_id(&source::driver_registry()) {
         Some(id) => format!("session:{id}"),
         None => resolve_author(None),
-    }
-}
-
-/// The author a publish edit stamps on the rows it writes: the
-/// `--author` value as given, else the session or user from
-/// [`default_author`].
-fn edit_author(explicit: Option<&str>) -> String {
-    match explicit {
-        Some(author) => author.to_string(),
-        None => default_author(),
     }
 }
 
@@ -1413,45 +939,6 @@ fn resolve_filter_specs<'a>(
     Ok(out)
 }
 
-/// The filter names a share requires, for `--for`: each entry
-/// of the share's spec, after checking that the registry has the
-/// filter and that its declared version satisfies the share's
-/// requirement.
-fn filters_for_share(
-    command: &str,
-    store: &Store,
-    registry: &FilterRegistry,
-    share: &str,
-) -> Result<Vec<String>, CliError> {
-    let record = ShareStore::from(store)
-        .get(share)
-        .map_err(|e| CliError::message(format!("{command}: --for-share {share}: {e}")))?;
-    let specs = record.attrs.filter_specs().map_err(|e| {
-        CliError::message(format!("{command}: share {}: {e}", short_uuid(&record.id)))
-    })?;
-    let mut names = Vec::with_capacity(specs.len());
-    for spec in specs {
-        let Some(def) = registry.get_def(&spec.name) else {
-            return Err(CliError::message(format!(
-                "{command}: share {} requires filter {:?}, which is not a known filter",
-                short_uuid(&record.id),
-                spec.name
-            )));
-        };
-        let version = Some(def.version.as_str()).filter(|v| !v.is_empty());
-        if !spec.accepts(version) {
-            return Err(CliError::message(format!(
-                "{command}: share {} requires {spec}; filter {} is at version {}",
-                short_uuid(&record.id),
-                spec.name,
-                version.unwrap_or("none")
-            )));
-        }
-        names.push(spec.name);
-    }
-    Ok(names)
-}
-
 /// Resolve every `--share` value to a share id before anything runs,
 /// so one bad argument leaves nothing half done.
 fn resolve_shares(
@@ -1470,47 +957,6 @@ fn resolve_shares(
         }
     }
     Ok(ids)
-}
-
-/// Report what the filters found: the text redactions each recorded
-/// and the spans they produce.
-async fn report_filter_redactions(publisher: &Publisher<'_>, id: &str) -> Result<(), PublishError> {
-    let definition = publisher.definition(id)?;
-    let counts = publisher.instances(id).await?;
-    let by_filter: Vec<(String, usize, usize)> = definition
-        .filters
-        .iter()
-        .map(|f| f.name.clone())
-        .map(|name| {
-            let author = format!("filter:{name}");
-            let mine: Vec<usize> = definition
-                .redact
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.author == author)
-                .map(|(i, _)| i)
-                .collect();
-            let instances = mine
-                .iter()
-                .map(|i| counts.get(i).copied().unwrap_or(0))
-                .sum();
-            (name, mine.len(), instances)
-        })
-        .collect();
-    if by_filter.is_empty() {
-        return Ok(());
-    }
-    dialog::step_list(
-        "Filter redactions",
-        by_filter.into_iter().map(|(name, redactions, instances)| {
-            format!(
-                "{name}: {}, {}",
-                count(redactions, "redaction"),
-                count(instances, "instance")
-            )
-        }),
-    )?;
-    Ok(())
 }
 
 /// Print the definition file of a pending publish or the problems the
@@ -1569,31 +1015,6 @@ async fn edit(args: EditArgs) -> Result<(), CliError> {
         println!("{}", path.display());
         return Ok(());
     }
-    if args.title.is_some() || args.redact.is_some() {
-        let author = edit_author(args.author.as_deref());
-        let title = match &args.title {
-            Some(t) => Some(
-                text_value("gage publish edit", "--title", t)
-                    .map(|t| t.trim().to_string())
-                    .map_err(|e| fail(e.to_string()))?,
-            ),
-            None => None,
-        };
-        let redactions = match &args.redact {
-            Some(src) => parse_redactions("gage publish edit", src, &author).map_err(fail)?,
-            None => Vec::new(),
-        };
-        return refresh_dialog(
-            "Edit publish",
-            &publisher,
-            &pending,
-            &author,
-            title.as_deref(),
-            &redactions,
-            !args.yes,
-        )
-        .await;
-    }
     let read =
         |path: &PathBuf| fs::read(path).map_err(|e| fail(format!("{}: {e}", path.display())));
     let before = read(&path)?;
@@ -1614,94 +1035,7 @@ async fn edit(args: EditArgs) -> Result<(), CliError> {
         println!("No change");
         return Ok(());
     }
-    refresh_dialog(
-        "Edit publish",
-        &publisher,
-        &pending,
-        &default_author(),
-        None,
-        &[],
-        false,
-    )
-    .await
-}
-
-/// The redaction rows a `--redact` value carries. The value is `-`
-/// for standard input or `@PATH` for a file. A row without an author
-/// takes `author`, and a row without a mark keeps the marker.
-fn parse_redactions(command: &str, value: &str, author: &str) -> Result<Vec<TextEntry>, String> {
-    let text = read_redact_input(command, value)?;
-    parse_redaction_rows(command, &text, author)
-}
-
-/// The redaction rows of `text`, a JSON array of rows. Each row is
-/// `[text, reason]`, `[text, reason, mark]`, or
-/// `[text, reason, author, mark]`; the shorter forms take `author`
-/// and a kept marker.
-fn parse_redaction_rows(command: &str, text: &str, author: &str) -> Result<Vec<TextEntry>, String> {
-    let rows: Vec<Vec<serde_json::Value>> =
-        serde_json::from_str(text).map_err(|e| format!("{command}: --redact: {e}"))?;
-    let mut out = Vec::with_capacity(rows.len());
-    for (i, row) in rows.iter().enumerate() {
-        let at = |m: &str| format!("{command}: --redact row {}: {m}", i + 1);
-        if row.len() < 2 || row.len() > 4 {
-            return Err(at(
-                "row is [text, reason], [text, reason, mark], or [text, reason, author, mark]",
-            ));
-        }
-        let literal = row
-            .first()
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| at("text is a string"))?;
-        let reason = row
-            .get(1)
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| at("reason is a string"))?;
-        let (row_author, mark) = match row.len() {
-            2 => (author.to_string(), true),
-            3 => (
-                author.to_string(),
-                row.get(2)
-                    .and_then(serde_json::Value::as_bool)
-                    .ok_or_else(|| at("mark is a bool"))?,
-            ),
-            _ => (
-                row.get(2)
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| at("author is a string"))?
-                    .to_string(),
-                row.get(3)
-                    .and_then(serde_json::Value::as_bool)
-                    .ok_or_else(|| at("mark is a bool"))?,
-            ),
-        };
-        out.push(TextEntry {
-            literal: literal.to_string(),
-            reason: reason.to_string(),
-            author: row_author,
-            mark,
-        });
-    }
-    Ok(out)
-}
-
-/// The text a `--redact` value names: standard input for `-`, or the
-/// file named after `@`.
-fn read_redact_input(command: &str, value: &str) -> Result<String, String> {
-    use std::io::Read;
-    if value == "-" {
-        let mut buf = String::new();
-        io::stdin()
-            .read_to_string(&mut buf)
-            .map_err(|e| format!("{command}: --redact -: {e}"))?;
-        return Ok(buf);
-    }
-    match value.strip_prefix('@') {
-        Some(path) => {
-            fs::read_to_string(path).map_err(|e| format!("{command}: --redact {path}: {e}"))
-        }
-        None => Err(format!("{command}: --redact takes - or @PATH")),
-    }
+    refresh_dialog("Edit publish", &publisher, &pending, false).await
 }
 
 /// Rebuild a pending publish from its definition after confirmation.
@@ -1713,16 +1047,7 @@ async fn refresh(args: RefreshArgs) -> Result<(), CliError> {
         .staging()
         .get(&args.session)
         .map_err(|e| fail(e.to_string()))?;
-    refresh_dialog(
-        "Refresh publish",
-        &publisher,
-        &pending,
-        &default_author(),
-        None,
-        &[],
-        !args.yes,
-    )
-    .await
+    refresh_dialog("Refresh publish", &publisher, &pending, !args.yes).await
 }
 
 /// The dialog that rebuilds `pending` from its definition: the
@@ -1735,11 +1060,9 @@ async fn refresh_dialog(
     heading: &str,
     publisher: &Publisher<'_>,
     pending: &ExternalSessionRecord,
-    author: &str,
-    new_title: Option<&str>,
-    redactions: &[TextEntry],
     confirm: bool,
 ) -> Result<(), CliError> {
+    let author = default_author();
     let path = publisher.staging().definition_file(&pending.id);
     let mut problems = Vec::new();
     let result = dialog::run_async(heading, || async {
@@ -1754,11 +1077,7 @@ async fn refresh_dialog(
             }
             e => DialogError::Failed(e.to_string()),
         })?;
-        if let Some(text) = new_title {
-            definition.set_title(text, author);
-        }
-        definition.add_redactions(redactions);
-        definition.fill_authors(author);
+        definition.fill_authors(&author);
         definition
             .validate()
             .map_err(|e| DialogError::Failed(e.to_string()))?;
@@ -1774,7 +1093,7 @@ async fn refresh_dialog(
         dialog::confirm(!confirm, true)?;
         let refreshed = progress::busy_async(
             "Refreshing session",
-            publisher.edit(&pending.id, author, new_title, redactions),
+            publisher.refresh(&pending.id, &author),
         )
         .await
         .map_err(|e| DialogError::Failed(e.to_string()))?;
@@ -1793,56 +1112,6 @@ async fn refresh_dialog(
         eprintln!("{}", diagnostic(&path, problem));
     }
     result
-}
-
-/// List the text values open to redaction, one per line where the
-/// value fits, else as a header with the text indented below it, or
-/// the redaction instructions of the definition's filters.
-async fn candidate(args: CandidateArgs) -> Result<(), CliError> {
-    let fail = |e: String| CliError::message(format!("gage publish candidate: {e}"));
-    let store = Store::open(&gage_store::store_path()).map_err(|e| fail(e.to_string()))?;
-    let publisher = Publisher::new(&store, FilterRegistry::load());
-    let pending = publisher
-        .staging()
-        .get(&args.session)
-        .map_err(|e| fail(e.to_string()))?;
-    let path = publisher.staging().definition_file(&pending.id);
-    if args.instructions {
-        let markdown = publisher
-            .instructions(&pending.id)
-            .await
-            .map_err(|e| fail(definition_failure(&path, &e)))?;
-        print!("{markdown}");
-        return Ok(());
-    }
-    let texts = publisher
-        .candidate_texts(&pending.id)
-        .await
-        .map_err(|e| fail(definition_failure(&path, &e)))?;
-    let splits = candidate::splits(&texts, args.split.unwrap_or(DEFAULT_SPLIT_BYTES));
-    if args.split_files || args.split_files_dir.is_some() {
-        let dir = args
-            .split_files_dir
-            .unwrap_or_else(|| candidate_files_dir(&pending.id));
-        let paths = candidate::write_files(&dir, &splits).map_err(|e| {
-            fail(format!(
-                "cannot write candidate files to {}: {e}",
-                dir.display()
-            ))
-        })?;
-        for path in paths {
-            println!("{}", path.display());
-        }
-    } else {
-        print!("{}", candidate::render(&splits));
-    }
-    Ok(())
-}
-
-/// Where `--split-files` writes when no directory is named:
-/// `tmp/candidate/<pending id>` under Gage home.
-fn candidate_files_dir(id: &str) -> PathBuf {
-    gage_home().join("tmp").join("candidate").join(id)
 }
 
 /// The error of a definition read as its message, or, for a file with
@@ -2005,13 +1274,6 @@ enum Originals {
 }
 
 impl Originals {
-    fn len(&self) -> usize {
-        match self {
-            Originals::Stored(records) => records.len(),
-            Originals::Native { natives, .. } => natives.len(),
-        }
-    }
-
     /// The `Source` step for native sessions, then the `Sessions`
     /// step.
     fn preview(&self) -> io::Result<()> {
@@ -2061,48 +1323,54 @@ impl Originals {
     }
 }
 
-/// Resolve the selection without writing. `--stored` resolves it in
-/// the store; otherwise the sessions are native sessions in `source`.
-/// A selection that matches nothing is an error.
-async fn resolve_originals(
-    store: &Store,
-    source: Option<&str>,
+/// Where a run reads its sessions: the store with `--stored`, else a
+/// native source.
+struct SessionSource<'a> {
+    store: &'a Store,
+    /// The `--native` value; `None` is the default source
+    native: Option<&'a str>,
     stored: bool,
+}
+
+impl SessionSource<'_> {
+    fn select(&self) -> SessionSelect<'_> {
+        if self.stored {
+            SessionSelect::Stored(self.store)
+        } else {
+            SessionSelect::Native(self.native)
+        }
+    }
+}
+
+/// Resolve the selection in `source` without writing. A selection
+/// that matches nothing is an error.
+async fn resolve_originals(
+    source: &SessionSource<'_>,
     sessions: &[String],
     select: &SessionFilterArgs,
-) -> Result<Originals, CliError> {
-    let fail = |e: String| CliError::message(format!("gage publish init: {e}"));
-    let selection = if stored {
-        SessionSelect::Stored(store)
-    } else {
-        SessionSelect::Native(source)
-    };
-    let ids = select_sessions(selection, sessions, select)
+) -> Result<Originals, String> {
+    let ids = select_sessions(source.select(), sessions, select)
         .await
-        .map_err(|e| fail(e.to_string()))?;
+        .map_err(|e| e.to_string())?;
     if ids.is_empty() {
-        return Err(fail("no sessions matched the selection".to_string()));
+        return Err("no sessions matched the selection".to_string());
     }
-    if stored {
+    if source.stored {
         let records = ids
             .iter()
-            .map(|id| SessionStore::from(store).get(id))
+            .map(|id| SessionStore::from(source.store).get(id))
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| fail(e.to_string()))?;
+            .map_err(|e| e.to_string())?;
         return Ok(Originals::Stored(records));
     }
     let registry = source::driver_registry();
-    let (driver, spec) = source::resolve_source(&registry, source).map_err(fail)?;
+    let (driver, spec) = source::resolve_source(&registry, source.native)?;
     let opened = driver
         .open_source(&SourceOptions::new(&spec))
-        .map_err(|e| fail(format!("{spec}: {e}")))?;
+        .map_err(|e| format!("{spec}: {e}"))?;
     let natives = ids
         .iter()
-        .map(|id| {
-            opened
-                .open_native(id)
-                .map_err(|e| fail(format!("{id}: {e}")))
-        })
+        .map(|id| opened.open_native(id).map_err(|e| format!("{id}: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Originals::Native {
         driver,
@@ -2130,6 +1398,14 @@ mod tests {
         FilterRegistry::load_from_roots(&builtin, vec![builtin.clone()])
     }
 
+    /// The filter `name` with no params.
+    fn filter(name: &str) -> FilterEntry {
+        FilterEntry {
+            name: name.into(),
+            params: None,
+        }
+    }
+
     /// Write a one-message Claude session `id` under `claude_root`
     /// and add it to `store`: the stored session.
     fn add_stored(store: &Store, claude_root: &Path, id: &str) -> SessionRecord {
@@ -2138,7 +1414,7 @@ mod tests {
         fs::write(
             project_dir.join(format!("{id}.jsonl")),
             concat!(
-                r#"{"type":"user","uuid":"u1","timestamp":"2025-01-01T00:00:00Z","message":{"role":"user","content":"hello"}}"#,
+                r#"{"type":"user","uuid":"u1","timestamp":"2025-01-01T00:00:00Z","message":{"role":"user","content":"hello, mail alice@example.com"}}"#,
                 "\n",
             ),
         )
@@ -2155,15 +1431,14 @@ mod tests {
         sessions.at_commit(&outcome.commit_sha).unwrap()
     }
 
-    /// A batch publish writes each session under its derived id and
-    /// places it in the share. A second run finds every session
-    /// current, writes nothing, and still places a session the share
-    /// lost. A session whose published copy was removed is counted and
-    /// stays out of the share. Without the publish step the sessions
-    /// left to publish are returned. A share whose filters the publish
-    /// does not apply stops the run before anything is written.
+    /// A run writes each session under its derived id, places it in
+    /// the share, and counts the change records of each filter. A
+    /// second run finds every session current, writes nothing, and
+    /// still places a session the share lost. A session whose
+    /// published copy was removed is counted and stays out of the
+    /// share.
     #[tokio::test]
-    async fn a_batch_publish_is_idempotent_and_places_sessions_in_the_share() {
+    async fn a_run_is_idempotent_and_places_sessions_in_the_share() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("store.git");
         gage_store::set_site("tester@testhost").unwrap();
@@ -2177,21 +1452,18 @@ mod tests {
         let publisher = Publisher::with_root(&store, tmp.path().join("publish"), registry());
         let shares = ShareStore::from(&store);
         let share = shares.create(&ShareAttrs::default(), &[]).unwrap();
-        let filters = [FilterEntry {
-            name: "gitleaks".into(),
-            params: None,
-        }];
-        let batch = |segments: &'static [String], share_ids: &[String]| Batch {
+        let filters = [filter("gitleaks"), filter("pii")];
+        let in_share = slice::from_ref(&share);
+        let run = Run {
             publisher: &publisher,
-            shares: &share_ids.to_vec().leak()[..],
+            shares: in_share,
             filters: &filters,
-            segments,
-            author: "user:test",
+            stage: false,
         };
         let records = || originals.iter().cloned().map(Ok);
         let ids: Vec<String> = originals
             .iter()
-            .map(|o| derived_id(&o.id, &filters, &[]))
+            .map(|o| derived_id(&o.id, &filters))
             .collect();
         let members = || -> Vec<String> {
             let mut ids: Vec<String> = shares
@@ -2205,20 +1477,30 @@ mod tests {
         };
         let mut sorted_ids = ids.clone();
         sorted_ids.sort();
-        let in_share = slice::from_ref(&share);
 
-        let tally = batch(&[], in_share).run(records(), true).await.unwrap();
+        let tally = run.run(records()).await.unwrap();
         assert_eq!((tally.published, tally.current, tally.removed), (2, 0, 0));
+        assert_eq!((tally.staged, tally.left, tally.interrupted), (0, 0, false));
+        assert_eq!(tally.outro(false), "Published 2 sessions");
+        // One mail address in each session is the pii filter's
+        assert_eq!(
+            tally.changes,
+            BTreeMap::from([("gitleaks".to_string(), 0), ("pii".to_string(), 2)])
+        );
         assert_eq!(members(), sorted_ids);
+        assert!(publisher.staging().list().unwrap().is_empty());
         let tips: Vec<String> = ids
             .iter()
             .map(|id| SessionStore::from(&store).get(id).unwrap().commit_sha)
             .collect();
 
         shares.unlink(&share, slice::from_ref(&ids[0])).unwrap();
-        let tally = batch(&[], in_share).run(records(), true).await.unwrap();
+        let tally = run.run(records()).await.unwrap();
         assert_eq!((tally.published, tally.current, tally.removed), (0, 2, 0));
-        assert_eq!(tally.outro(), "Published 0 sessions; 2 already current");
+        assert_eq!(
+            tally.outro(false),
+            "Published 0 sessions; 2 already current"
+        );
         assert_eq!(members(), sorted_ids);
         for (id, tip) in ids.iter().zip(&tips) {
             assert_eq!(&SessionStore::from(&store).get(id).unwrap().commit_sha, tip);
@@ -2227,35 +1509,95 @@ mod tests {
         SessionStore::from(&store)
             .remove(slice::from_ref(&ids[0]))
             .unwrap();
-        let tally = batch(&[], in_share).run(records(), true).await.unwrap();
+        let tally = run.run(records()).await.unwrap();
         assert_eq!((tally.published, tally.current, tally.removed), (0, 1, 1));
         assert_eq!(members(), [ids[1].clone()]);
+    }
 
-        let segments: &'static [String] = vec!["Topic".to_string()].leak();
-        let tally = batch(segments, in_share)
-            .run(records(), false)
-            .await
-            .unwrap();
-        assert_eq!(tally.published, 0);
-        assert_eq!(
-            tally.pending,
-            [originals[0].id.clone(), originals[1].id.clone()]
-        );
+    /// A run that only stages leaves each session as a pending publish
+    /// under its derived id and writes nothing to the store. A run
+    /// after it stages each session again and writes it.
+    #[tokio::test]
+    async fn a_staging_run_writes_nothing_and_a_later_run_publishes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
+        gage_store::init(&path).unwrap();
+        let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
+        let claude_root = tmp.path().join("claude");
+        let originals = [
+            add_stored(&store, &claude_root, "11111111-2222-3333-4444-555555555555"),
+            add_stored(&store, &claude_root, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+        ];
+        let publisher = Publisher::with_root(&store, tmp.path().join("publish"), registry());
+        let filters = [filter("pii")];
+        let run = |stage: bool| Run {
+            publisher: &publisher,
+            shares: &[],
+            filters: &filters,
+            stage,
+        };
+        let records = || originals.iter().cloned().map(Ok);
+        let mut ids: Vec<String> = originals
+            .iter()
+            .map(|o| derived_id(&o.id, &filters))
+            .collect();
+        ids.sort();
+        let pending = || -> Vec<String> {
+            let mut ids: Vec<String> = publisher
+                .staging()
+                .list()
+                .unwrap()
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        let stored = || SessionStore::from(&store).iter().unwrap().count();
 
+        let tally = run(true).run(records()).await.unwrap();
+        assert_eq!((tally.staged, tally.published, tally.current), (2, 0, 0));
+        assert_eq!(tally.outro(true), "Staged 2 sessions");
+        assert_eq!(tally.changes["pii"], 2);
+        assert_eq!(pending(), ids);
+        assert_eq!(stored(), 2);
+
+        let tally = run(false).run(records()).await.unwrap();
+        assert_eq!((tally.staged, tally.published, tally.current), (0, 2, 0));
+        assert!(pending().is_empty());
+        assert_eq!(stored(), 4);
+    }
+
+    /// A share whose filters the run does not apply refuses the run's
+    /// publishes, by the filter the share requires.
+    #[test]
+    fn a_share_refuses_a_run_without_its_filters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
+        gage_store::init(&path).unwrap();
+        let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
+        let publisher = Publisher::with_root(&store, tmp.path().join("publish"), registry());
+        let shares = ShareStore::from(&store);
         let strict = shares
             .create(
                 &ShareAttrs {
                     description: None,
-                    filters: vec!["llm-secret".into()],
+                    filters: vec!["gitleaks".into(), "system".into()],
                 },
                 &[],
             )
             .unwrap();
-        let err = batch(&[], slice::from_ref(&strict))
-            .run(records(), true)
-            .await
-            .unwrap_err();
-        assert!(err.contains("published without filter llm-secret"), "{err}");
+        let accepts = |names: &[&str]| {
+            let filters: Vec<FilterEntry> = names.iter().map(|n| filter(n)).collect();
+            shares.accepts(&strict, "a published session", &publisher.applied(&filters))
+        };
+        accepts(&["gitleaks", "harness", "pii", "system"]).unwrap();
+        let err = accepts(&["gitleaks"]).unwrap_err().to_string();
+        assert!(err.contains("published without filter system"), "{err}");
+        let err = accepts(&[]).unwrap_err().to_string();
+        assert!(err.contains("published without filter gitleaks"), "{err}");
     }
 
     /// An unknown filter name reports as clap reports a value outside
@@ -2265,7 +1607,7 @@ mod tests {
     fn unknown_filter_name_is_a_usage_error_in_claps_layout() {
         let registry = registry();
         let specs = ["gitleak".to_string()];
-        let rendered = match resolve_filter_specs("gage publish init", &registry, &specs) {
+        let rendered = match resolve_filter_specs("gage publish", &registry, &specs) {
             Err(CliError::Usage(e)) => {
                 assert_eq!(e.exit_code(), 2);
                 e.render().to_string()
@@ -2278,21 +1620,15 @@ mod tests {
             "{rendered}"
         );
         assert!(
-            rendered.contains(
-                "[possible values: gitleaks, harness, llm-language, llm-pii, llm-secret, \
-                 llm-system, pii, system]"
-            ),
+            rendered.contains("[possible values: gitleaks, harness, pii, system]"),
             "{rendered}"
         );
         assert!(
             rendered.contains("a similar value exists: 'gitleaks'"),
             "{rendered}"
         );
-        let specs = [
-            "llm-secret".to_string(),
-            "llm-secret#{ prompt: \"x\" }".to_string(),
-        ];
-        let message = match resolve_filter_specs("gage publish init", &registry, &specs) {
+        let specs = ["pii".to_string(), "pii#{ key: \"x\" }".to_string()];
+        let message = match resolve_filter_specs("gage publish", &registry, &specs) {
             Err(CliError::Exit {
                 message: Some(m), ..
             }) => m,
@@ -2303,91 +1639,19 @@ mod tests {
     }
 
     /// The publish commands live under `gage publish`, not `gage
-    /// session`. `init` takes its own --native and --stored and the
-    /// session selection; the other commands take a pending session.
+    /// session`. Each takes a pending session and no scope option. A
+    /// word that names no subcommand is a run's positional session.
     #[test]
     fn publish_is_a_top_level_command() {
-        Cli::try_parse_from(["gage", "publish", "list"]).unwrap();
-        Cli::try_parse_from(["gage", "publish", "init", "--stored", "abc"]).unwrap();
-        let init_args = |argv: &[&str]| {
-            let cli = Cli::try_parse_from([&["gage", "publish", "init"], argv].concat()).unwrap();
-            let Command::Publish(PublishArgs {
-                command: Some(PublishCommand::Init(args)),
-                ..
-            }) = cli.command
-            else {
-                panic!("expected publish init");
-            };
-            *args
-        };
-        let args = init_args(&[
-            "abc",
-            "def",
-            "-t",
-            "The question",
-            "--segment",
-            "The reply",
-            "-f",
-            "gitleaks",
-            "--filter",
-            "harness",
-            "-y",
-        ]);
-        assert_eq!(args.sessions, ["abc", "def"]);
-        assert_eq!(args.segment, ["The question", "The reply"]);
-        assert_eq!(args.filter, ["gitleaks", "harness"]);
-        assert!(args.yes && !args.stored);
-        assert_eq!(check_init_args(&args), Ok(()));
-        let args = init_args(&["-S", "--since", "7d", "-f", "llm-secret"]);
-        assert!(args.stored);
-        assert_eq!(
-            args.select.since,
-            Some(std::time::Duration::from_secs(7 * 86_400))
-        );
-        assert_eq!(args.filter, ["llm-secret"]);
-        assert_eq!(check_init_args(&args), Ok(()));
-        let args = init_args(&["--native", "claude:/tmp/claude", "--all"]);
-        assert_eq!(args.native.as_deref(), Some("claude:/tmp/claude"));
-        assert!(args.select.all);
-        let args = init_args(&["-f", "gitleaks"]);
-        assert_eq!(
-            check_init_args(&args),
-            Err("SESSION or a selection option is required".to_string())
-        );
-        // A list flag stands alone
-        Cli::try_parse_from(["gage", "publish", "init", "--list-filters"]).unwrap();
         for argv in [
-            vec!["init", "abc", "--since", "7d"],
-            vec!["init", "--native", "claude:/tmp/claude", "-S", "abc"],
-            vec!["init", "abc", "--list-filters"],
-        ] {
-            assert!(
-                Cli::try_parse_from([&["gage", "publish"], &argv[..]].concat()).is_err(),
-                "{argv:?} parsed"
-            );
-        }
-        for argv in [
+            vec!["list"],
             vec!["show", "abc"],
             vec!["edit", "abc", "--check"],
             vec!["edit", "abc", "--path"],
-            vec!["edit", "abc", "--title", "New"],
-            vec!["edit", "abc", "--title", "New", "-y"],
-            vec!["edit", "abc", "--redact", "@/tmp/r.json"],
-            vec!["edit", "abc", "--redact", "-"],
-            vec!["edit", "abc", "--title", "New", "--redact", "-", "-y"],
             vec!["edit", "abc"],
             vec!["refresh", "abc", "-y"],
-            vec!["candidate", "abc", "--split-files"],
-            vec!["candidate", "abc", "--instructions"],
-            vec![
-                "candidate",
-                "abc",
-                "--split",
-                "1000",
-                "--split-files-dir",
-                "/tmp/c",
-            ],
             vec!["apply", "abc", "--tag", "x"],
+            vec!["apply", "abc", "--share", "s"],
             vec!["view"],
             vec!["query"],
             vec!["query", "SELECT 1", "-f", "json", "--system"],
@@ -2413,6 +1677,14 @@ mod tests {
             vec!["view", "--stored"],
             vec!["query", "--scan", "abc"],
             vec!["query", "-P"],
+            vec!["show", "--stored", "abc"],
+            vec!["show", "abc", "--check"],
+            vec!["edit"],
+            vec!["edit", "abc", "--check", "--path"],
+            vec!["edit", "abc", "--title", "New"],
+            vec!["edit", "abc", "--redact", "-"],
+            vec!["edit", "abc", "-y"],
+            vec!["abort"],
         ] {
             assert!(
                 Cli::try_parse_from([&["gage", "publish"], &argv[..]].concat()).is_err(),
@@ -2422,48 +1694,18 @@ mod tests {
         assert!(Cli::try_parse_from(["gage", "query", "-P"]).is_err());
         assert!(Cli::try_parse_from(["gage", "session", "view", "-P"]).is_err());
         assert!(Cli::try_parse_from(["gage", "session", "publish", "list"]).is_err());
-        assert!(Cli::try_parse_from(["gage", "publish", "show", "--stored", "abc"]).is_err());
-        // Instructions are a mode of candidate, apart from its splits
-        assert!(Cli::try_parse_from(["gage", "publish", "show", "abc", "--instructions"]).is_err());
-        assert!(Cli::try_parse_from(["gage", "publish", "show", "abc", "--check"]).is_err());
-        assert!(
-            Cli::try_parse_from(["gage", "publish", "edit", "abc", "--title", "X", "--check"])
-                .is_err()
-        );
-        assert!(
-            Cli::try_parse_from(["gage", "publish", "edit", "abc", "--redact", "-", "--check"])
-                .is_err()
-        );
-        assert!(
-            Cli::try_parse_from(["gage", "publish", "edit", "abc", "--check", "--path"]).is_err()
-        );
-        for argv in [
-            vec!["candidate", "abc", "--instructions", "--split", "10"],
-            vec!["candidate", "abc", "--instructions", "--split-files"],
-            vec![
-                "candidate",
-                "abc",
-                "--instructions",
-                "--split-files-dir",
-                "/tmp/c",
-            ],
-        ] {
-            assert!(
-                Cli::try_parse_from([&["gage", "publish"], &argv[..]].concat()).is_err(),
-                "{argv:?} parsed"
-            );
-        }
-        assert!(Cli::try_parse_from(["gage", "publish", "edit"]).is_err());
         // The former subcommands are a run's positional sessions
-        let cli = Cli::try_parse_from(["gage", "publish", "status", "abc"]).unwrap();
-        let Command::Publish(PublishArgs {
-            command: None,
-            run_args,
-        }) = cli.command
-        else {
-            panic!("expected a publish run");
-        };
-        assert_eq!(run_args.sessions, ["status", "abc"]);
+        for former in ["init", "candidate", "status"] {
+            let cli = Cli::try_parse_from(["gage", "publish", former, "abc"]).unwrap();
+            let Command::Publish(PublishArgs {
+                command: None,
+                run_args,
+            }) = cli.command
+            else {
+                panic!("expected a publish run");
+            };
+            assert_eq!(run_args.sessions, [former, "abc"]);
+        }
         let cli = Cli::try_parse_from(["gage", "publish", "abort", "abc", "def", "-y"]).unwrap();
         let Command::Publish(PublishArgs {
             command: Some(PublishCommand::Abort(args)),
@@ -2473,7 +1715,6 @@ mod tests {
             panic!("expected publish abort");
         };
         assert_eq!(args.session, ["abc", "def"]);
-        assert!(Cli::try_parse_from(["gage", "publish", "abort"]).is_err());
     }
 
     /// A problem renders as a compiler does, with the path.
@@ -2495,10 +1736,12 @@ mod tests {
     }
 
     /// `gage publish` without a subcommand is a run: its positional
-    /// sessions, scope, selection axes, and publish configuration
-    /// parse into the run args, and the subcommands still parse. The
-    /// positional sessions exclude the axes, `--native` excludes
-    /// `--stored`, and `--list-filters` stands alone.
+    /// sessions, source, selection options, filters, and shares parse
+    /// into the run args. The positional sessions exclude the
+    /// selection options, `--native` excludes `--stored`, `--filter`
+    /// excludes `--no-filter`, `--stage` excludes `--share`, and
+    /// `--list-filters` stands alone. A run takes no limit, no sample,
+    /// no model, and no option of the former agent session.
     #[test]
     fn publish_without_a_subcommand_is_a_run() {
         let run_args = |argv: &[&str]| {
@@ -2513,49 +1756,41 @@ mod tests {
             run_args
         };
         let args = run_args(&[
-            "abc",
-            "def",
-            "-f",
-            "gitleaks",
-            "-f",
-            "pii",
-            "-t",
-            "The question",
-            "-d",
-            "For the blog",
-            "-m",
-            "opus",
-            "-b",
-            "-y",
-            "--",
-            "--verbose",
+            "abc", "def", "-f", "gitleaks", "-f", "pii", "--share", "s1", "-y",
         ]);
         assert_eq!(args.sessions, ["abc", "def"]);
         assert_eq!(args.filter, ["gitleaks", "pii"]);
-        assert_eq!(args.segment, ["The question"]);
-        assert_eq!(args.description.as_deref(), Some("For the blog"));
-        assert_eq!(args.model.as_deref(), Some("opus"));
-        assert_eq!(args.extra_args, ["--verbose"]);
-        assert!(args.batch && args.yes && !args.stored);
-        let args = run_args(&["-S", "--since", "7d", "--filter", "llm-secret"]);
-        assert!(args.stored);
-        assert_eq!(
-            args.select.since,
-            Some(std::time::Duration::from_secs(7 * 86_400))
-        );
-        let args = run_args(&["--native", "claude:/tmp/claude", "--all"]);
+        assert_eq!(args.share, ["s1"]);
+        assert!(args.yes && !args.stored && !args.stage && !args.no_filter);
+        assert!(selects_sessions(&args));
+        let args = run_args(&["-S", "--since", "7d", "--no-filter", "--stage"]);
+        assert!(args.stored && args.no_filter && args.stage);
+        assert_eq!(args.select.since, Some(Duration::from_secs(7 * 86_400)));
+        assert!(selects_sessions(&args));
+        let args = run_args(&["--native", "claude:/tmp/claude", "-p", "Code-gage"]);
         assert_eq!(args.native.as_deref(), Some("claude:/tmp/claude"));
-        assert!(args.select.all);
+        assert_eq!(args.select.project.as_deref(), Some("Code-gage"));
         run_args(&["--list-filters"]);
-        run_args(&[]);
-        Cli::try_parse_from(["gage", "publish", "init", "-f", "gitleaks", "abc"]).unwrap();
+        assert!(!selects_sessions(&run_args(&[])));
         for argv in [
             vec!["abc", "--since", "7d"],
+            vec!["abc", "-p", "Code-gage"],
             vec!["--native", "claude:/tmp/claude", "--stored", "abc"],
             vec!["--list-filters", "abc"],
-            vec!["-a", "public", "abc"],
-            vec!["-A", "public", "abc"],
-            vec!["-U", "reading", "abc"],
+            vec!["-f", "pii", "--no-filter", "abc"],
+            vec!["--stage", "--share", "s1", "abc"],
+            vec!["-a"],
+            vec!["--all"],
+            vec!["-n", "5"],
+            vec!["--limit", "5"],
+            vec!["-r", "5"],
+            vec!["--sample", "5"],
+            vec!["-b", "abc"],
+            vec!["--batch", "abc"],
+            vec!["-m", "opus", "abc"],
+            vec!["-d", "For the blog", "abc"],
+            vec!["-t", "The question", "abc"],
+            vec!["--segment", "The question", "abc"],
             vec!["-g", "public", "abc"],
             vec!["--group", "public", "abc"],
         ] {
@@ -2565,161 +1800,46 @@ mod tests {
             );
         }
     }
-    /// The skill receives the description as `--description` first,
-    /// then the inputs given as `gage publish init` options, source
-    /// ahead of the ids and ids last, with no selection option: the
-    /// selection is already resolved to ids. Without a description,
-    /// no `--description` is passed.
-    #[test]
-    fn skill_args_spell_the_init_invocation() {
-        let run_args = |argv: &[&str]| {
-            let cli = Cli::try_parse_from([&["gage", "publish"], argv].concat()).unwrap();
-            let Command::Publish(PublishArgs { run_args, .. }) = cli.command else {
-                panic!("not a publish command");
-            };
-            run_args
-        };
-        let args = run_args(&[
-            "--native",
-            "claude:/tmp/c",
-            "--since",
-            "7d",
-            "-f",
-            "gitleaks",
-            "-f",
-            "llm-pii#{ prompt: \"Watch for hosts.\" }",
-        ]);
-        let inputs = SkillInputs {
-            description: Some("For the blog"),
-            segments: &["The question".to_string()],
-            derived: false,
-        };
-        let ids = ["n1".to_string(), "n2".to_string()];
-        assert_eq!(
-            skill_args(&args, &inputs, &ids),
-            [
-                "--description",
-                "For the blog",
-                "--native",
-                "claude:/tmp/c",
-                "--filter",
-                "gitleaks",
-                "--filter",
-                "llm-pii#{ prompt: \"Watch for hosts.\" }",
-                "--segment",
-                "The question",
-                "n1",
-                "n2",
-            ]
-        );
-        let args = run_args(&["-S"]);
-        let inputs = SkillInputs {
-            description: None,
-            segments: &[],
-            derived: false,
-        };
-        assert_eq!(skill_args(&args, &inputs, &[]), ["--stored"]);
 
-        // A batch publish passes stored ids under derived ids,
-        // whatever source the selection named
-        let args = run_args(&[
-            "--native",
-            "claude:/tmp/c",
-            "-b",
-            "--since",
-            "7d",
-            "-f",
-            "pii",
-        ]);
-        let inputs = SkillInputs {
-            description: None,
-            segments: &[],
-            derived: true,
+    /// A run's selection takes every session its options match: no
+    /// limit, no sample, and a window only when `--since` gives one.
+    #[test]
+    fn a_run_selects_every_matching_session() {
+        let select = PublishSelectArgs {
+            project: Some("Code-gage".into()),
+            touches: None,
+            since: None,
         };
-        assert_eq!(
-            skill_args(&args, &inputs, &["s1".to_string()]),
-            ["--stored", "--derive-id", "--filter", "pii", "s1"]
-        );
+        let filter = select.filter();
+        assert_eq!(filter.project.as_deref(), Some("Code-gage"));
+        assert!(filter.all && filter.limit.is_none() && filter.sample.is_none());
+        assert!(filter.since.is_none());
+        let every = PublishSelectArgs {
+            project: None,
+            touches: None,
+            since: None,
+        };
+        assert!(every.is_empty() && every.filter().all);
+        let windowed = PublishSelectArgs {
+            project: None,
+            touches: None,
+            since: Some(Duration::from_secs(60)),
+        };
+        let filter = windowed.filter();
+        assert!(!filter.all && filter.limit.is_none());
+        assert_eq!(filter.since, Some(Duration::from_secs(60)));
     }
 
-    /// The notice names an interactive session without `--batch` and a
-    /// publish run with it.
+    /// The prompt lists the project of the current directory first,
+    /// then the rest in the order given.
     #[test]
-    fn usage_notice_names_the_mode() {
-        assert!(usage_notice(false).starts_with("You are about to start an interactive session"));
-        assert!(usage_notice(true).starts_with("You are about to publish sessions"));
-    }
-    /// `--batch` needs a session selection and a filter or a segment;
-    /// an interactive run needs neither.
-    #[test]
-    fn batch_needs_a_selection_and_a_filter_or_segment() {
-        let check = |argv: &[&str]| {
-            let cli = Cli::try_parse_from([&["gage", "publish"], argv].concat()).unwrap();
-            let Command::Publish(PublishArgs { run_args, .. }) = cli.command else {
-                panic!("expected publish");
-            };
-            check_run_args(&run_args)
+    fn the_project_prompt_lists_the_current_project_first() {
+        let order = |current: Option<&str>| -> Vec<String> {
+            let choices = ProjectChoices::for_test(&["-a", "-b", "-c"], current);
+            project_order(&choices).into_iter().cloned().collect()
         };
-        assert_eq!(check(&["-b", "abc", "-f", "pii"]), Ok(()));
-        assert_eq!(
-            check(&["-b", "--since", "7d", "-t", "The question"]),
-            Ok(())
-        );
-        assert_eq!(check(&[]), Ok(()));
-        assert_eq!(check(&["abc"]), Ok(()));
-        assert_eq!(check(&["-f", "pii"]), Ok(()));
-        assert_eq!(
-            check(&["-b", "-f", "pii"]),
-            Err("--batch requires a session selection".to_string())
-        );
-        assert_eq!(
-            check(&["-b", "abc"]),
-            Err("--batch requires a filter or segment".to_string())
-        );
-        assert_eq!(
-            check(&["-b", "--since", "7d"]),
-            Err("--batch requires a filter or segment".to_string())
-        );
-    }
-    #[test]
-    fn redact_rows_fill_author_and_mark_by_arity() {
-        let json = r#"[
-            ["a", "pii"],
-            ["b", "secret", false],
-            ["c", "language", "user:x", false]
-        ]"#;
-        let rows = parse_redaction_rows("cmd", json, "session:s").unwrap();
-        assert_eq!(
-            rows,
-            vec![
-                TextEntry {
-                    literal: "a".into(),
-                    reason: "pii".into(),
-                    author: "session:s".into(),
-                    mark: true,
-                },
-                TextEntry {
-                    literal: "b".into(),
-                    reason: "secret".into(),
-                    author: "session:s".into(),
-                    mark: false,
-                },
-                TextEntry {
-                    literal: "c".into(),
-                    reason: "language".into(),
-                    author: "user:x".into(),
-                    mark: false,
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn redact_rows_reject_bad_arity_and_types() {
-        assert!(parse_redaction_rows("cmd", r#"[["only"]]"#, "a").is_err());
-        assert!(parse_redaction_rows("cmd", r#"[["a", "b", "c", "d", "e"]]"#, "a").is_err());
-        assert!(parse_redaction_rows("cmd", r#"[["a", 5]]"#, "a").is_err());
-        assert!(parse_redaction_rows("cmd", r#"[["a", "b", "x"]]"#, "a").is_err());
+        assert_eq!(order(Some("-b")), ["-b", "-a", "-c"]);
+        assert_eq!(order(None), ["-a", "-b", "-c"]);
     }
 
     /// `apply --force` stands alone; `--force-tag` still needs `--tag`.
@@ -2851,71 +1971,48 @@ mod tests {
         );
     }
     /// The listing has one row per filter by name, with its source and
-    /// a description. Every filter that contributes model instructions
-    /// is named with the `llm-` prefix, and no other filter is.
-    #[tokio::test]
-    async fn filter_rows_list_every_filter_with_its_source_and_description() {
+    /// a description.
+    #[test]
+    fn filter_rows_list_every_filter_with_its_source_and_description() {
         let registry = registry();
         let rows = filter_rows(&registry);
         let names: Vec<&str> = rows.iter().map(|r| r[0].as_str()).collect();
         assert_eq!(names, registry.names());
+        assert_eq!(names, ["gitleaks", "harness", "pii", "system"]);
         assert!(rows.iter().all(|r| r.len() == 3 && !r[2].is_empty()));
         let row = |name: &str| rows.iter().find(|r| r[0] == name).unwrap();
         // The repository's filters directory is outside Gage home, so
         // the source is a project's
-        assert_eq!(row("llm-secret")[1], "project");
-
-        let tmp = tempfile::tempdir().unwrap();
-        let store_path = tmp.path().join("store.git");
-        gage_store::init(&store_path).unwrap();
-        let store = Store::open(&store_path).unwrap();
-        let publisher = Publisher::with_root(&store, tmp.path().join("publish"), registry);
-        for name in names {
-            let entry = FilterEntry {
-                name: name.to_string(),
-                params: None,
-            };
-            let needs_model = publisher.needs_model(&[entry], &[]).await.unwrap();
-            assert_eq!(needs_model, name.starts_with("llm-"), "{name}");
-        }
+        assert_eq!(row("gitleaks")[1], "project");
     }
 
-    /// Without a filter, the selection fails naming the requirement.
+    /// A run applies every filter of the registry unless filters are
+    /// given, and none with `--no-filter`. The filters given are
+    /// applied in the order given.
     #[test]
-    fn selection_without_a_filter_fails() {
-        let config = FilterConfig::default();
-        match select_filters(&config, &[]) {
-            Err(DialogError::Failed(msg)) => {
-                assert_eq!(msg, "A filter is required; see --list-filters");
-            }
-            _ => panic!("expected the missing-filter failure"),
-        }
-    }
-
-    /// An init stages the filters given in the order given, and a
-    /// filter carries the params its argument states.
-    #[test]
-    fn init_filters_are_those_given_in_order_with_their_params() {
+    fn a_run_applies_every_filter_unless_told_otherwise() {
         let registry = registry();
         let config = FilterConfig::default();
-        let specs = vec![
-            "pii".to_string(),
-            "llm-secret#{ prompt: \"Watch for hosts.\" }".to_string(),
-            "gitleaks".to_string(),
-        ];
-        let Ok(specs) = resolve_filter_specs("gage publish init", &registry, &specs) else {
-            panic!("{specs:?} resolve");
+        let names = |argv: &[&str]| -> Vec<String> {
+            let cli = Cli::try_parse_from([&["gage", "publish"], argv].concat()).unwrap();
+            let Command::Publish(PublishArgs { run_args, .. }) = cli.command else {
+                panic!("expected publish");
+            };
+            let filter_args = filter_args(&registry, &run_args);
+            let Ok(specs) = resolve_filter_specs("gage publish", &registry, &filter_args) else {
+                panic!("{filter_args:?} resolve");
+            };
+            selected_filters(&config, &specs)
+                .unwrap()
+                .iter()
+                .map(|f| FilterEntry::from_filter(f).name)
+                .collect()
         };
-        let filters = selected_filters(&config, &specs).unwrap();
-        let names: Vec<&str> = filters.iter().map(|f| f.def.name.as_str()).collect();
-        assert_eq!(names, ["pii", "llm-secret", "gitleaks"]);
-        let secret = filters.iter().find(|f| f.def.name == "llm-secret").unwrap();
+        assert_eq!(names(&["abc"]), ["gitleaks", "harness", "pii", "system"]);
         assert_eq!(
-            secret.params.as_ref().unwrap()["prompt"],
-            "Watch for hosts.",
-            "{secret:?}"
+            names(&["abc", "-f", "pii", "-f", "gitleaks"]),
+            ["pii", "gitleaks"]
         );
-        let entry = FilterEntry::from_filter(secret);
-        assert_eq!(entry.params.unwrap()["prompt"], "Watch for hosts.");
+        assert!(names(&["abc", "--no-filter"]).is_empty());
     }
 }

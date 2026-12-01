@@ -17,7 +17,6 @@ pub(crate) fn target() -> PluginTarget<'static> {
         skill_invoke: "/",
         subagents: Some(SubagentModels {
             reconcile: "claude-sonnet-4-6",
-            redact: "claude-haiku-5-5",
         }),
         plugin_manifest: ".claude-plugin/plugin.json",
         marketplace_manifest: Some(".claude-plugin/marketplace.json"),
@@ -44,7 +43,12 @@ mod tests {
         let marketplace =
             fs::read_to_string(dir.path().join(".claude-plugin").join("marketplace.json")).unwrap();
         assert!(marketplace.contains("\"source\": \"./\""));
-        assert!(dir.path().join("agents").join("redact.md").exists());
+        assert!(
+            dir.path()
+                .join("agents")
+                .join("pending-issue-reconcile.md")
+                .exists()
+        );
         let resolve =
             fs::read_to_string(dir.path().join("skills").join("resolve").join("SKILL.md")).unwrap();
         assert!(resolve.contains("`mcp__plugin_gage_gage__issue_assign`"));

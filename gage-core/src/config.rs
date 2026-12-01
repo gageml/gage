@@ -1532,12 +1532,18 @@ medium = "claude-sonnet-5-5"
         .unwrap();
         assert!(config.drivers.entries["claude"].enabled);
         assert!(!config.drivers.entries["codex"].enabled);
-        assert_eq!(config.drivers.disabled(), BTreeSet::from(["codex".to_string()]));
+        assert_eq!(
+            config.drivers.disabled(),
+            BTreeSet::from(["codex".to_string()])
+        );
         assert!(Config::default().drivers.disabled().is_empty());
 
         // A save writes the setting only for a driver that is disabled
         let saved = toml::to_string_pretty(&config).unwrap();
-        assert!(saved.contains("[drivers.codex]\nenabled = false\n"), "{saved}");
+        assert!(
+            saved.contains("[drivers.codex]\nenabled = false\n"),
+            "{saved}"
+        );
         assert_eq!(saved.matches("enabled").count(), 1, "{saved}");
     }
 

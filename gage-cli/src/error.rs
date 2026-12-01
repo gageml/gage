@@ -22,7 +22,7 @@ impl CliError {
     /// A value of `option` that is not one of `valid`, reported the way
     /// clap reports a value outside a known set: the argument, the
     /// value, the valid values, and the nearest of them. `command` is
-    /// the command path as help prints it, `gage publish init`, and
+    /// the command path as help prints it, `gage scanner add`, and
     /// `option` names the argument as its help does, `--filter` or
     /// `FILTER`. The valid set is the command's to decide at run time,
     /// so the argument itself declares none.

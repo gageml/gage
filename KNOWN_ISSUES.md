@@ -29,7 +29,7 @@ Workaround: resolve issues with Claude Code or Codex as the default driver.
 
 Pi has no sandbox and asks for no permission before a tool call. A scan agent
 given `bash`, `write`, or `edit` acts as the user, and so does a `gage resolve`
-or `gage publish` session.
+session.
 
 This happens when a scanner gives its agent one of those tools and the default
 driver is Pi, and in every skill session that runs in Pi. A scan agent given no

@@ -341,8 +341,9 @@ pub trait Driver: Send + Sync {
     }
 }
 
-/// A skill session to start in a harness: the skill, its arguments,
-/// and how the harness runs it.
+/// A skill session to start in a harness: the skill and its
+/// arguments. The user drives the session, and the harness owns the
+/// terminal until it ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillSession<'a> {
     /// The session's display name in the harness
@@ -358,19 +359,6 @@ pub struct SkillSession<'a> {
     pub model: Option<&'a str>,
     /// Arguments passed to the harness verbatim, ahead of the skill
     pub extra_args: &'a [String],
-    pub mode: SkillMode,
-}
-
-/// How a harness runs a skill session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkillMode {
-    /// A session the user drives; the harness owns the terminal until
-    /// it ends
-    Interactive,
-    /// A run to completion with no one at the terminal: the harness
-    /// prints the response and exits, and only the tools the skill
-    /// needs are granted
-    Batch,
 }
 
 /// A running harness session. The session owns the terminal; the

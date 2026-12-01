@@ -288,59 +288,6 @@ pub fn build(
 /// replaces it.
 pub type Span = (usize, usize, bool);
 
-/// One text value of the published session as a candidate for
-/// redaction: its original line and pointer, its text as the original
-/// holds it, and the spans the definition redacts in it, resolved, as
-/// byte offsets into that text with `end` inclusive.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Candidate {
-    pub line: u32,
-    pub pointer: String,
-    pub text: String,
-    pub spans: Vec<Span>,
-}
-
-/// Every text value the published session discloses, in document
-/// order: the values of the kept lines that no filter leaves out, with
-/// the spans the definition redacts in each. Reads only.
-pub fn candidates(
-    definition: &PublishDefinition,
-    session: &SessionText,
-    outputs: &[FilterOutput],
-) -> Result<Vec<Candidate>, PublishError> {
-    let Expanded { instances, .. } = expand(definition, session, outputs)?;
-    let dropped = dropped_of(&instances);
-    let deleted: HashSet<(u32, &str)> = instances
-        .iter()
-        .filter_map(|i| match &i.kind {
-            InstanceKind::Value { line, pointer } => Some((*line, pointer.as_str())),
-            _ => None,
-        })
-        .collect();
-    let spans = value_spans(&instances);
-    let mut out = Vec::new();
-    for entry in &session.entries {
-        if dropped.contains(&entry.line) {
-            continue;
-        }
-        for value in &entry.values {
-            if deleted.contains(&(entry.line, value.pointer.as_str())) {
-                continue;
-            }
-            out.push(Candidate {
-                line: entry.line,
-                pointer: value.pointer.clone(),
-                text: value.text.clone(),
-                spans: spans
-                    .get(&(entry.line, value.pointer.clone()))
-                    .cloned()
-                    .unwrap_or_default(),
-            });
-        }
-    }
-    Ok(out)
-}
-
 /// The resolved spans of every text value a redaction touches, keyed
 /// by line and pointer. Built once from `instances` so the review view
 /// and the staged content apply the same spans.

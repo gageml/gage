@@ -67,36 +67,12 @@ pub(crate) async fn run_filters(
     Ok(outputs)
 }
 
-/// The redaction instructions of every filter as markdown: per filter
-/// with instructions a level-three heading with its name in code
-/// font, then each instruction text, separated by blank lines. A
-/// filter that contributed no instructions has no section.
-pub fn instructions_markdown(outputs: &[FilterOutput]) -> String {
-    let mut out = String::new();
-    for output in outputs {
-        if output.contribution.instructions.is_empty() {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(&format!("### `{}`\n", output.name));
-        for instructions in &output.contribution.instructions {
-            out.push('\n');
-            out.push_str(instructions.trim_end());
-            out.push('\n');
-        }
-    }
-    out
-}
-
 fn merge(into: &mut Contribution, from: Contribution) {
     into.entries.extend(from.entries);
     into.values.extend(from.values);
     into.literals.extend(from.literals);
     into.spans.extend(from.spans);
     into.patterns.extend(from.patterns);
-    into.instructions.extend(from.instructions);
 }
 
 /// A filter compiled and ready to run; a fresh VM is built per task.
@@ -263,19 +239,10 @@ mod tests {
     #[tokio::test]
     async fn the_shipped_filters_run_and_contribute_what_they_declare() {
         let registry = builtin_registry();
-        let entries: Vec<FilterEntry> = [
-            "gitleaks",
-            "harness",
-            "llm-language",
-            "llm-pii",
-            "llm-secret",
-            "llm-system",
-            "pii",
-            "system",
-        ]
-        .into_iter()
-        .map(entry)
-        .collect();
+        let entries: Vec<FilterEntry> = ["gitleaks", "harness", "pii", "system"]
+            .into_iter()
+            .map(entry)
+            .collect();
         let outputs = run_filters(&registry, &entries).await.unwrap();
         let by_name = |name: &str| {
             &outputs
@@ -293,9 +260,6 @@ mod tests {
             ]
         );
         assert_eq!(harness.spans, [(TypedSet::HarnessRecord, Reason::Scope)]);
-        assert!(harness.instructions.is_empty());
-        let language = by_name("llm-language");
-        assert!(language.instructions[0].starts_with("Identify language"));
         let pii = by_name("pii");
         assert_eq!(pii.values, [(TypedSet::Pii, Reason::Pii)]);
         assert_eq!(pii.literals, [(TypedSet::Pii, Reason::Pii)]);
@@ -304,54 +268,49 @@ mod tests {
             pii.patterns[0].0.matches("mail a@b.co"),
             [("email", "a@b.co")]
         );
-        assert!(pii.instructions.is_empty());
-        let llm_pii = by_name("llm-pii");
-        assert!(llm_pii.values.is_empty() && llm_pii.patterns.is_empty());
-        assert!(llm_pii.instructions[0].starts_with("Remove anything whose disclosure"));
         let gitleaks = by_name("gitleaks");
         assert!(gitleaks.patterns[0].0.len() > 200);
-        assert!(gitleaks.instructions.is_empty());
-        let secret = by_name("llm-secret");
-        assert!(secret.patterns.is_empty());
-        assert!(secret.instructions[0].starts_with("Remove every credential"));
         let system = by_name("system");
         assert_eq!(system.values, [(TypedSet::System, Reason::System)]);
         assert_eq!(system.literals, [(TypedSet::System, Reason::System)]);
-        assert!(system.instructions.is_empty());
-        let llm_system = by_name("llm-system");
-        assert!(llm_system.values.is_empty() && llm_system.literals.is_empty());
-        assert!(llm_system.instructions[0].starts_with("Remove anything in text"));
-        let markdown = instructions_markdown(&outputs);
-        assert!(
-            markdown.starts_with("### `llm-language`\n\nIdentify language"),
-            "{markdown}"
-        );
-        assert!(!markdown.contains("harness"), "{markdown}");
-        assert!(markdown.contains("\n\n### `llm-pii`\n\n"), "{markdown}");
     }
 
     /// A param the definition records reaches the task through
-    /// `params()` and lands in the rendered instructions.
+    /// `params()`, and a filter run without it takes the default its
+    /// declaration states.
     #[tokio::test]
-    async fn recorded_params_reach_the_instructions() {
-        let registry = builtin_registry();
+    async fn recorded_params_reach_the_task() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = write_filter(
+            tmp.path(),
+            r#"
+use gage::{params, publish, filter::Reason};
+pub const FILTER = #{
+    name: "t",
+    params: #{ word: #{ value: "geese", description: "Word to redact" } },
+    tasks: #{ a: #{} },
+};
+pub fn a() { publish().pattern_redact(#{ word: params().word }, Reason::Custom); }
+"#,
+        );
         let mut params = serde_json::Map::new();
-        params.insert("prompt".into(), "Watch for street addresses.".into());
+        params.insert("word".into(), "ducks".into());
         let entries = [FilterEntry {
-            name: "llm-pii".into(),
+            name: "t".into(),
             params: Some(params),
         }];
         let outputs = run_filters(&registry, &entries).await.unwrap();
-        let instructions = &outputs[0].contribution.instructions[0];
-        assert!(
-            instructions.ends_with("\n\nWatch for street addresses."),
-            "{instructions}"
-        );
-        let plain = run_filters(&registry, &[entry("llm-pii")]).await.unwrap();
-        assert!(
-            !plain[0].contribution.instructions[0].ends_with("\n"),
-            "an empty prompt leaves no trailing blank"
-        );
+        let matches = |outputs: &[FilterOutput]| {
+            outputs[0].contribution.patterns[0]
+                .0
+                .matches("ducks and geese")
+                .into_iter()
+                .map(|(_, text)| text.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(matches(&outputs), ["ducks"]);
+        let plain = run_filters(&registry, &[entry("t")]).await.unwrap();
+        assert_eq!(matches(&plain), ["geese"]);
     }
 
     fn write_filter(dir: &Path, source: &str) -> FilterRegistry {
@@ -415,13 +374,16 @@ mod tests {
             r#"
 use gage::{Ignore, publish, filter::Reason};
 pub const FILTER = #{ name: "t", tasks: #{ a: #{}, b: #{ call: "run_b" }, c: #{} } };
-pub fn a() { publish().agent_redact("A"); }
-pub fn run_b() { publish().agent_redact("B"); Ok(()) }
+pub fn a() { publish().pattern_redact(#{ a: "A" }, Reason::Custom); }
+pub fn run_b() { publish().pattern_redact(#{ b: "B" }, Reason::Custom); Ok(()) }
 pub fn c() { log::info!("nothing to do"); Err(Ignore) }
 "#,
         );
         let outputs = run_filters(&registry, &[entry("t")]).await.unwrap();
-        assert_eq!(outputs[0].contribution.instructions, ["A", "B"]);
+        let patterns = &outputs[0].contribution.patterns;
+        assert_eq!(patterns.len(), 2);
+        assert_eq!(patterns[0].0.matches("AB"), [("a", "A")]);
+        assert_eq!(patterns[1].0.matches("AB"), [("b", "B")]);
         assert_eq!(outputs[0].author(), "filter:t");
     }
 }
