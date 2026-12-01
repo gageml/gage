@@ -53,9 +53,9 @@ to a remote given by its name. A Git URL or path given to a command has no
 role.
 
 A remote with a role records no objects to push or fetch. `--push` and
-`--fetch` are refused for it, and `--role` is refused for a remote that
-records objects to push or fetch until they are cleared with `--no-push` and
-`--no-fetch`.
+`--fetch` are refused for it, and `gage remote edit --role` is refused for a
+remote that records objects to push or fetch until they are cleared with
+`--no-push` and `--no-fetch`.
 
 ## remote add
 
@@ -70,13 +70,15 @@ What Gage stores there is not transferred by a clone or seen by a checkout.
 
 | Option             | Description                                                             |
 | ------------------ | ----------------------------------------------------------------------- |
-| `--role <ROLE>`    | Set the remote's role: `backup` or `mirror`. See [Roles](#roles).      |
+| `--backup`         | Add the remote as a backup remote. See [Roles](#roles).                 |
+| `--mirror`         | Add the remote as a mirror. See [Roles](#roles).                        |
 | `--push <OBJECT>`  | Object to push, as a tag, ID, or prefix (repeatable). `gage push` sends these objects, and everything they link, when no object is named. |
 | `--fetch <OBJECT>` | Object to fetch, as a tag, ID, or prefix (repeatable). `gage fetch`, `gage merge`, and `gage pull` take these objects, and everything they link, when no object is named. |
 | `-y, --yes`        | Skip confirmation prompt                                                |
 
 Each `--push` and `--fetch` object is recorded as given. It is resolved when
-pushed, or against what the remote has when fetched.
+pushed, or against what the remote has when fetched. `--backup` cannot be
+combined with `--mirror`.
 
 ## remote list
 

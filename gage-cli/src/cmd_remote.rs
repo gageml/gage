@@ -60,7 +60,17 @@ const FETCH_HELP: &str = "gage fetch, gage merge, and gage pull take these objec
                           everything they link, when no object is named. Each one is recorded \
                           as given and resolved against what remote has when fetched.";
 
-/// Paragraph under the short line of every `--role` option
+/// Paragraph under the short line of `remote add --backup`
+const BACKUP_HELP: &str = "gage backup sends the whole store to a backup remote and gage \
+                           restore takes back what it holds. A backup remote is used by those \
+                           commands alone and records no objects to push or fetch.";
+
+/// Paragraph under the short line of `remote add --mirror`
+const MIRROR_HELP: &str = "A mirror is a read-only copy of another store: gage fetch takes all \
+                           of it and gage merge takes named objects from it. A mirror is used \
+                           by those commands alone and records no objects to push or fetch.";
+
+/// Paragraph under the short line of `remote edit --role`
 const ROLE_HELP: &str = "One of \"backup\" or \"mirror\". gage backup sends the whole store to \
                          a backup remote and gage restore takes back what it holds. A mirror \
                          is a read-only copy of another store: gage fetch takes all of it and \
@@ -80,13 +90,18 @@ pub struct RemoteAddArgs {
 
     #[arg(
         long,
-        value_name = "ROLE",
-        value_parser = role_parser(),
-        hide_possible_values = true,
-        help = "Set remote role",
-        long_help = format!("Set remote role\n\n{ROLE_HELP}")
+        conflicts_with = "mirror",
+        help = "Add as a backup remote",
+        long_help = format!("Add as a backup remote\n\n{BACKUP_HELP}")
     )]
-    role: Option<RemoteRole>,
+    backup: bool,
+
+    #[arg(
+        long,
+        help = "Add as a mirror",
+        long_help = format!("Add as a mirror\n\n{MIRROR_HELP}")
+    )]
+    mirror: bool,
 
     #[arg(
         long,
@@ -107,6 +122,18 @@ pub struct RemoteAddArgs {
     /// Skip confirmation prompt
     #[arg(short, long)]
     yes: bool,
+}
+
+impl RemoteAddArgs {
+    /// The role `--backup` or `--mirror` gives the remote, which the
+    /// parser lets one command give at most one of.
+    fn role(&self) -> Option<RemoteRole> {
+        match (self.backup, self.mirror) {
+            (true, _) => Some(RemoteRole::Backup),
+            (_, true) => Some(RemoteRole::Mirror),
+            _ => None,
+        }
+    }
 }
 
 /// The value of a `--role` option: a role by its name.
@@ -221,10 +248,11 @@ pub struct RemoteDeleteArgs {
 
 pub fn add(args: RemoteAddArgs) -> Result<(), CliError> {
     let store = open_store("gage remote add")?;
+    let role = args.role();
     dialog::run("Add remote", || {
         dialog::step_value("Name", &args.name)?;
         dialog::step_value("URL", &args.url)?;
-        if let Some(role) = args.role {
+        if let Some(role) = role {
             dialog::step_value("Role", role)?;
         }
         default_steps(&args.push, &args.fetch)?;
@@ -234,13 +262,13 @@ pub fn add(args: RemoteAddArgs) -> Result<(), CliError> {
             .and_then(|()| validate_remote_objects(&args.fetch))
             .and_then(|()| {
                 let (push, fetch) = (Some(&args.push[..]), Some(&args.fetch[..]));
-                check_role_and_defaults(&args.name, args.role, push, fetch)
+                check_role_and_defaults(&args.name, role, push, fetch)
             })
             .map_err(|e| DialogError::Failed(e.to_string()))?;
         dialog::confirm(args.yes, true)?;
         let remotes = RemoteStore::from(&store);
         let remote = remotes
-            .add(&args.name, &args.url, args.role)
+            .add(&args.name, &args.url, role)
             .map_err(|e| DialogError::Failed(e.to_string()))?;
         set_defaults(&remotes, &args.name, &args.push, &args.fetch)
             .map_err(|e| DialogError::Failed(e.to_string()))?;
@@ -687,20 +715,20 @@ mod tests {
         assert!(rename.yes);
     }
 
-    /// `--role` takes a role by name on `add` and `edit`, and the
-    /// options it replaced are gone.
+    /// `add` takes `--backup` or `--mirror` and not both, `edit` takes
+    /// `--role` with a role by name, and the options those replaced
+    /// are gone.
     #[test]
-    fn the_role_option_names_a_role_and_the_backup_options_are_gone() {
-        for (name, role) in [
-            ("backup", RemoteRole::Backup),
-            ("mirror", RemoteRole::Mirror),
+    fn add_takes_a_role_flag_and_edit_takes_a_role_by_name() {
+        for (flag, name, role) in [
+            ("--backup", "backup", RemoteRole::Backup),
+            ("--mirror", "mirror", RemoteRole::Mirror),
         ] {
-            let Ok(RemoteCommand::Add(add)) =
-                remote_command(&["add", "up", "/srv/up.git", "--role", name])
+            let Ok(RemoteCommand::Add(add)) = remote_command(&["add", "up", "/srv/up.git", flag])
             else {
                 panic!("not a remote add");
             };
-            assert_eq!(add.role, Some(role));
+            assert_eq!(add.role(), Some(role));
             let Ok(RemoteCommand::Edit(edit)) = remote_command(&["edit", "up", "--role", name])
             else {
                 panic!("not a remote edit");
@@ -710,16 +738,21 @@ mod tests {
         let Ok(RemoteCommand::Add(add)) = remote_command(&["add", "up", "/srv/up.git"]) else {
             panic!("not a remote add");
         };
-        assert_eq!(add.role, None);
+        assert_eq!(add.role(), None);
 
-        let Err(err) = remote_command(&["add", "up", "/srv/up.git", "--role", "primary"]) else {
+        let Err(err) = remote_command(&["add", "up", "/srv/up.git", "--backup", "--mirror"]) else {
+            panic!("parsed two roles");
+        };
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        let Err(err) = remote_command(&["edit", "up", "--role", "primary"]) else {
             panic!("parsed an unknown role");
         };
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
         for gone in [
-            &["add", "up", "/srv/up.git", "--backup"][..],
+            &["add", "up", "/srv/up.git", "--role", "backup"][..],
             &["add", "up", "/srv/up.git", "-b"],
             &["edit", "up", "--backup"],
+            &["edit", "up", "--mirror"],
             &["edit", "up", "--no-backup"],
         ] {
             let Err(err) = remote_command(gone) else {

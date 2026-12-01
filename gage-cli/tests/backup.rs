@@ -55,8 +55,7 @@ fn store_with_backup_remotes(home: &Path, names: &[&str]) {
                 "add",
                 name,
                 url.to_str().unwrap(),
-                "--role",
-                "backup",
+                "--backup",
                 "-y",
             ],
         );

@@ -28,7 +28,7 @@ use crate::error::CliError;
 pub struct RestoreArgs {
     /// Backup remote to restore from
     ///
-    /// A remote added with `gage remote add --role backup`. Optional
+    /// A remote added with `gage remote add --backup`. Optional
     /// when store has one backup remote
     #[arg(value_name = "REPOSITORY")]
     repository: Option<String>,
@@ -96,9 +96,9 @@ fn backup_remote(named: Option<&str>, known: &[Remote]) -> anyhow::Result<String
             .collect();
         return match backups.as_slice() {
             [one] => Ok(one.to_string()),
-            [] => anyhow::bail!(
-                "a backup remote is required; add one with gage remote add --role backup"
-            ),
+            [] => {
+                anyhow::bail!("a backup remote is required; add one with gage remote add --backup")
+            }
             several => anyhow::bail!(
                 "store has {} backup remotes; name one to restore from: {}",
                 several.len(),
@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(backup_remote(Some("offsite"), &known).unwrap(), "offsite");
         assert_eq!(
             message(None, &known[1..3]),
-            "a backup remote is required; add one with gage remote add --role backup"
+            "a backup remote is required; add one with gage remote add --backup"
         );
         assert_eq!(
             message(None, &known),

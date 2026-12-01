@@ -99,7 +99,11 @@ fn bare_repository(root: &Path, name: &str) -> String {
 fn add_remote(home: &Path, name: &str, url: &str, role: Option<&str>) {
     let mut args = vec!["remote", "add", name, url, "-y"];
     if let Some(role) = role {
-        args.extend(["--role", role]);
+        args.push(match role {
+            "backup" => "--backup",
+            "mirror" => "--mirror",
+            other => panic!("no role {other}"),
+        });
     }
     ok(home, &args);
 }
@@ -183,7 +187,7 @@ fn a_restore_into_an_empty_store_takes_everything_a_backup_remote_holds() {
     assert!(
         out.contains(
             "gage restore: a backup remote is required; \
-             add one with gage remote add --role backup"
+             add one with gage remote add --backup"
         ),
         "{out}"
     );
@@ -239,7 +243,7 @@ fn a_restore_takes_a_backup_remote_and_nothing_else() {
     assert!(
         out.contains(
             "gage backup: site is a mirror remote, which is read only; \
-             back up to a remote added with gage remote add --role backup"
+             back up to a remote added with gage remote add --backup"
         ),
         "{out}"
     );
@@ -370,7 +374,7 @@ fn a_role_is_set_listed_and_kept_apart_from_default_objects() {
     let out = refused(
         &home,
         &[
-            "remote", "add", "new", &url, "--role", "backup", "--fetch", "x", "-y",
+            "remote", "add", "new", &url, "--backup", "--fetch", "x", "-y",
         ],
     );
     assert!(
@@ -417,7 +421,8 @@ fn a_role_is_set_listed_and_kept_apart_from_default_objects() {
     assert!(up.contains("theirs") && !up.contains("backup"), "{listed}");
 
     for gone in [
-        &["remote", "add", "x", &url, "--backup", "-y"][..],
+        &["remote", "add", "x", &url, "--role", "backup", "-y"][..],
+        &["remote", "edit", "up", "--backup", "-y"],
         &["remote", "edit", "up", "--no-backup", "-y"],
         &["merge", "up", "--type", "issue", "-y"],
         &["pull", "up", "--type", "issue", "-y"],

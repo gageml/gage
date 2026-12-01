@@ -316,7 +316,7 @@ enum Command {
     ///
     /// Adds every session from each configured source to the store,
     /// then sends every object, tag, and key to a remote added with
-    /// `--role backup`. `gage restore` takes back what a backup
+    /// `gage remote add --backup`. `gage restore` takes back what a backup
     /// remote holds.
     Backup(cmd_backup::BackupArgs),
 

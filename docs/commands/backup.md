@@ -7,7 +7,7 @@ description:
 
 The `gage backup` command backs up the store. It adds every session from each
 configured native source to the store, then sends every object, tag, and key to
-each remote added with `gage remote add --role backup`.
+each remote added with `gage remote add --backup`.
 [`gage restore`](/commands/restore) takes back what a backup remote holds.
 
 ```cli

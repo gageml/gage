@@ -50,26 +50,28 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   `--yes`
 - The plugin no longer has the `publish` skill or the `gage:redact` agent
 - The scanner API level is 3. Gage still runs a scanner written for level 2
-- `gage remote add --backup` and `gage remote edit --backup` and `--no-backup`
-  are replaced by `--role <ROLE>` and, on `edit`, `--no-role`. A role is
-  `backup` or `mirror`. A remote that was added with `--backup` has no role until
-  it is given one: run `gage remote edit <NAME> --role backup`, or `gage backup`
-  refuses it. `gage remote list` shows a `Role` column in place of `Backup`
+- `gage remote edit --backup` and `--no-backup` are replaced by `--role <ROLE>`
+  and `--no-role`. A role is `backup` or `mirror`. `gage remote add` still
+  takes `--backup`. A remote that was added with `--backup` by an earlier
+  version has no role until it is given one: run
+  `gage remote edit <NAME> --role backup`, or `gage backup` refuses it.
+  `gage remote list` shows a `Role` column in place of `Backup`
 - A backup remote is used by `gage backup` and `gage restore` alone.
   `gage push`, `gage fetch`, `gage merge`, and `gage pull` refuse one with an
   error that names the command to use: `gage backup` to send the store and
   `gage restore` to take back what the remote holds. A Git URL or path given
   to a command has no role and is used as before
 - A remote with a role records no objects to push or fetch. `--push` and
-  `--fetch` are refused for it, and `--role` is refused for a remote that
-  records them until they are cleared with `--no-push` and `--no-fetch`
+  `--fetch` are refused for it, and `gage remote edit --role` is refused for a
+  remote that records them until they are cleared with `--no-push` and
+  `--no-fetch`
 - `gage merge` and `gage pull` no longer take `--type`. Name the objects to
   merge, or pass `--all`
 
 ### Enhancements
 
 - A remote can be a mirror: this store's read-only copy of another site's
-  store, set with `gage remote add --role mirror`. `gage fetch` fetches the
+  store, set with `gage remote add --mirror`. `gage fetch` fetches the
   whole of a mirror on every run, and `gage merge` merges named objects from
   it. `gage push` and `gage pull` refuse a mirror, and nothing is sent to it.
   The `--stored-remote` options read what was fetched

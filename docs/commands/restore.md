@@ -14,7 +14,7 @@ gage restore [OPTIONS] [REPOSITORY]
 ```
 
 `REPOSITORY` is the name of a backup remote, which is a remote added with
-`gage remote add --role backup`. It is optional when the store has one backup
+`gage remote add --backup`. It is optional when the store has one backup
 remote. With more than one and none named, the command exits with an error
 that lists them. A remote that is a mirror or has no role is an error, as is a
 Git URL or path. See [Roles](/commands/remote#roles).
@@ -30,7 +30,7 @@ The restore previews the counts of what the remote holds and asks to continue.
 To restore into a new store, add the backup remote and run the command:
 
 ```cli
-gage remote add offsite git@example.com:me/gage-backup.git --role backup
+gage remote add offsite git@example.com:me/gage-backup.git --backup
 gage restore
 ```
 
