@@ -115,8 +115,8 @@ fn a_backup_remote_is_backed_up_to_and_refuses_the_other_transfers() {
     let out = refused(&home, &["push", "offsite", &id, "-y"]);
     assert!(
         out.contains(
-            "gage push: offsite is a backup remote, which is sent the whole store; \
-             send it with gage backup offsite"
+            "gage push: cannot push to offsite because its role is 'backup' - \
+             use 'gage backup' instead"
         ),
         "{out}"
     );
@@ -128,11 +128,23 @@ fn a_backup_remote_is_backed_up_to_and_refuses_the_other_transfers() {
         object_refs(&home.join("store.git"))
     );
 
+    for args in [
+        &["fetch", "offsite", "-y"][..],
+        &["fetch", "offsite", "--all", "-y"],
+    ] {
+        let out = refused(&home, args);
+        assert!(
+            out.contains(
+                "gage fetch: cannot fetch from offsite because its role is 'backup' - \
+                 use 'gage restore' instead"
+            ),
+            "gage {args:?}: {out}"
+        );
+    }
+
     for (args, reason) in [
-        (&["fetch", "offsite", "-y"][..], "which is not fetched"),
-        (&["fetch", "offsite", "--all", "-y"], "which is not fetched"),
         (
-            &["merge", "offsite", "--all", "-y"],
+            &["merge", "offsite", "--all", "-y"][..],
             "which is not merged from",
         ),
         (&["merge", "offsite", &id, "-y"], "which is not merged from"),

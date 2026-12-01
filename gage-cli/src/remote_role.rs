@@ -41,10 +41,14 @@ fn refusal(name: &str, role: RemoteRole, transfer: Transfer) -> Option<String> {
     let reason = match (role, transfer) {
         (RemoteRole::Mirror, Transfer::Fetch | Transfer::Merge) => return None,
         (RemoteRole::Backup, Transfer::Push) => {
-            format!("which is sent the whole store; send it with gage backup {name}")
+            return Some(format!(
+                "cannot push to {name} because its role is '{role}' - use 'gage backup' instead"
+            ));
         }
         (RemoteRole::Backup, Transfer::Fetch) => {
-            format!("which is not fetched; take back what it holds with gage restore {name}")
+            return Some(format!(
+                "cannot fetch from {name} because its role is '{role}' - use 'gage restore' instead"
+            ));
         }
         (RemoteRole::Backup, Transfer::Merge) => {
             format!("which is not merged from; take back what it holds with gage restore {name}")
@@ -107,13 +111,11 @@ mod tests {
 
         assert_eq!(
             refused("offsite", Transfer::Push),
-            "offsite is a backup remote, which is sent the whole store; \
-             send it with gage backup offsite"
+            "cannot push to offsite because its role is 'backup' - use 'gage backup' instead"
         );
         assert_eq!(
             refused("offsite", Transfer::Fetch),
-            "offsite is a backup remote, which is not fetched; \
-             take back what it holds with gage restore offsite"
+            "cannot fetch from offsite because its role is 'backup' - use 'gage restore' instead"
         );
         assert_eq!(
             refused("offsite", Transfer::Merge),
