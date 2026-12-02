@@ -50,11 +50,13 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   `--yes`
 - The plugin no longer has the `publish` skill or the `gage:redact` agent
 - The scanner API level is 3. Gage still runs a scanner written for level 2
-- `gage remote edit --backup` and `--no-backup` are replaced by `--role <ROLE>`
-  and `--no-role`. A role is `backup` or `mirror`. `gage remote add` still
-  takes `--backup`. A remote that was added with `--backup` by an earlier
-  version has no role until it is given one: run
-  `gage remote edit <NAME> --role backup`, or `gage backup` refuses it.
+- A remote has a role, which is `backup` or `mirror`, or it has no role.
+  `gage remote add` and `gage remote edit` take `--backup` and `--mirror`,
+  and `gage remote edit` takes `--no-backup` and `--no-mirror`.
+  `gage remote edit --no-backup` is refused for a remote that is not a backup
+  remote. A remote that was added with `--backup` by an earlier version has
+  no role until it is given one: run `gage remote edit <NAME> --backup`, or
+  `gage backup` refuses it.
   `gage remote list` shows a `Role` column in place of `Backup`
 - A backup remote is used by `gage backup` and `gage restore` alone.
   `gage push`, `gage fetch`, `gage merge`, and `gage pull` refuse one with an
@@ -62,9 +64,9 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   `gage restore` to take back what the remote holds. A Git URL or path given
   to a command has no role and is used as before
 - A remote with a role records no objects to push or fetch. `--push` and
-  `--fetch` are refused for it, and `gage remote edit --role` is refused for a
-  remote that records them until they are cleared with `--no-push` and
-  `--no-fetch`
+  `--fetch` are refused for it, and `gage remote edit --backup` and `--mirror`
+  are refused for a remote that records them until they are cleared with
+  `--no-push` and `--no-fetch`
 - `gage merge` and `gage pull` no longer take `--type`. Name the objects to
   merge, or pass `--all`
 

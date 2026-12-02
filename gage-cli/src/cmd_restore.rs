@@ -117,7 +117,7 @@ fn backup_remote(named: Option<&str>, known: &[Remote]) -> anyhow::Result<String
         ),
         Some(None) => anyhow::bail!(
             "cannot restore from {name} because it has no role - \
-             use 'gage pull' or 'gage remote edit {name} --role backup' instead"
+             use 'gage pull' or 'gage remote edit {name} --backup' instead"
         ),
         None => anyhow::bail!(
             "cannot restore from {name} because it is not a remote - use 'gage pull' instead"
@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(
             message("up"),
             "cannot restore from up because it has no role - \
-             use 'gage pull' or 'gage remote edit up --role backup' instead"
+             use 'gage pull' or 'gage remote edit up --backup' instead"
         );
         assert_eq!(
             message("/srv/nas.git"),

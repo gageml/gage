@@ -2,7 +2,6 @@
 //! and backs up to.
 
 use anyhow::Context;
-use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{ArgGroup, Args, Subcommand};
 use cliclack as cli;
 use gage_store::{Remote, RemoteRole, RemoteStore, Store, StoreError, validate_remote_objects};
@@ -60,22 +59,15 @@ const FETCH_HELP: &str = "gage fetch, gage merge, and gage pull take these objec
                           everything they link, when no object is named. Each one is recorded \
                           as given and resolved against what remote has when fetched.";
 
-/// Paragraph under the short line of `remote add --backup`
+/// Paragraph under the short line of every `--backup` option
 const BACKUP_HELP: &str = "gage backup sends the whole store to a backup remote and gage \
                            restore takes back what it holds. A backup remote is used by those \
                            commands alone and records no objects to push or fetch.";
 
-/// Paragraph under the short line of `remote add --mirror`
+/// Paragraph under the short line of every `--mirror` option
 const MIRROR_HELP: &str = "A mirror is a read-only copy of another store: gage fetch takes all \
                            of it and gage merge takes named objects from it. A mirror is used \
                            by those commands alone and records no objects to push or fetch.";
-
-/// Paragraph under the short line of `remote edit --role`
-const ROLE_HELP: &str = "One of \"backup\" or \"mirror\". gage backup sends the whole store to \
-                         a backup remote and gage restore takes back what it holds. A mirror \
-                         is a read-only copy of another store: gage fetch takes all of it and \
-                         gage merge takes named objects from it. A remote with a role is used \
-                         by those commands alone and records no objects to push or fetch.";
 
 const PUSH_SHORT: &str = "Object to push (tag, ID, or prefix; repeatable)";
 const FETCH_SHORT: &str = "Object to fetch (tag, ID, or prefix; repeatable)";
@@ -136,19 +128,9 @@ impl RemoteAddArgs {
     }
 }
 
-/// The value of a `--role` option: a role by its name.
-fn role_parser() -> impl TypedValueParser<Value = RemoteRole> {
-    PossibleValuesParser::new(RemoteRole::ALL.map(RemoteRole::as_str)).map(|name| {
-        RemoteRole::ALL
-            .into_iter()
-            .find(|role| role.as_str() == name)
-            .expect("parser should admit role names alone")
-    })
-}
-
 #[derive(Args)]
 #[command(group = ArgGroup::new("remote_edit_attrs").required(true).multiple(true).args([
-    "url", "role", "no_role",
+    "url", "backup", "mirror", "no_backup", "no_mirror",
     "push", "add_push", "remove_push", "no_push",
     "fetch", "add_fetch", "remove_fetch", "no_fetch",
 ]))]
@@ -162,18 +144,27 @@ pub struct RemoteEditArgs {
 
     #[arg(
         long,
-        value_name = "ROLE",
-        value_parser = role_parser(),
-        hide_possible_values = true,
-        conflicts_with = "no_role",
-        help = "Replace remote role",
-        long_help = format!("Replace remote role\n\n{ROLE_HELP}")
+        conflicts_with_all = ["mirror", "no_backup", "no_mirror"],
+        help = "Make a backup remote",
+        long_help = format!("Make a backup remote\n\n{BACKUP_HELP}")
     )]
-    role: Option<RemoteRole>,
+    backup: bool,
 
-    /// Clear remote role
+    #[arg(
+        long,
+        conflicts_with_all = ["no_backup", "no_mirror"],
+        help = "Make a mirror",
+        long_help = format!("Make a mirror\n\n{MIRROR_HELP}")
+    )]
+    mirror: bool,
+
+    /// Clear backup role
+    #[arg(long, conflicts_with = "no_mirror")]
+    no_backup: bool,
+
+    /// Clear mirror role
     #[arg(long)]
-    no_role: bool,
+    no_mirror: bool,
 
     #[arg(
         long,
@@ -220,6 +211,38 @@ pub struct RemoteEditArgs {
     /// Skip confirmation prompt
     #[arg(short, long)]
     yes: bool,
+}
+
+impl RemoteEditArgs {
+    /// What the edit does to the role of `remote`: `None` leaves it,
+    /// `Some(None)` clears it, and `Some(Some(_))` sets it. The parser
+    /// lets one command give at most one of the four options. Clearing
+    /// a role the remote does not have is an error, which is the
+    /// message returned.
+    fn role(&self, remote: &Remote) -> Result<Option<Option<RemoteRole>>, String> {
+        let clears = match (self.no_backup, self.no_mirror) {
+            (true, _) => RemoteRole::Backup,
+            (_, true) => RemoteRole::Mirror,
+            _ => {
+                return Ok(match (self.backup, self.mirror) {
+                    (true, _) => Some(Some(RemoteRole::Backup)),
+                    (_, true) => Some(Some(RemoteRole::Mirror)),
+                    _ => None,
+                });
+            }
+        };
+        match remote.role {
+            Some(role) if role == clears => Ok(Some(None)),
+            Some(role) => Err(format!(
+                "cannot clear the '{clears}' role of {} because its role is '{role}'",
+                remote.name
+            )),
+            None => Err(format!(
+                "cannot clear the '{clears}' role of {} because it has no role",
+                remote.name
+            )),
+        }
+    }
 }
 
 #[derive(Args)]
@@ -390,11 +413,7 @@ pub fn edit(args: RemoteEditArgs) -> Result<(), CliError> {
             args.no_fetch,
         )
         .map_err(|o| failed(format!("{} does not fetch {o} by default", remote.name)))?;
-        let role = match (args.role, args.no_role) {
-            (Some(role), _) => Some(Some(role)),
-            (_, true) => Some(None),
-            _ => None,
-        };
+        let role = args.role(&remote).map_err(failed)?;
 
         dialog::step_value("Name", &args.name)?;
         if let Some(url) = &args.url {
@@ -660,7 +679,7 @@ mod tests {
             "up",
             "--url",
             "/srv/new.git",
-            "--no-role",
+            "--no-backup",
             "--add-push",
             "a",
             "--remove-push",
@@ -670,15 +689,16 @@ mod tests {
             panic!("not a remote edit");
         };
         assert_eq!(edit.url.as_deref(), Some("/srv/new.git"));
-        assert!(edit.no_role && edit.role.is_none());
+        assert!(edit.no_backup && !edit.backup && !edit.mirror && !edit.no_mirror);
         assert_eq!(edit.add_push, ["a"]);
         assert_eq!(edit.remove_push, ["b"]);
         assert!(edit.no_fetch);
 
         for only in [
-            &["--role", "backup"][..],
-            &["--role", "mirror"],
-            &["--no-role"],
+            &["--backup"][..],
+            &["--mirror"],
+            &["--no-backup"],
+            &["--no-mirror"],
             &["--no-push"],
             &["--url", "/x.git"],
         ] {
@@ -688,7 +708,12 @@ mod tests {
             );
         }
         for conflict in [
-            &["--role", "backup", "--no-role"][..],
+            &["--backup", "--mirror"][..],
+            &["--backup", "--no-backup"],
+            &["--backup", "--no-mirror"],
+            &["--mirror", "--no-backup"],
+            &["--mirror", "--no-mirror"],
+            &["--no-backup", "--no-mirror"],
             &["--push", "a", "--no-push"],
             &["--push", "a", "--add-push", "b"],
             &["--add-fetch", "a", "--no-fetch"],
@@ -715,26 +740,65 @@ mod tests {
         assert!(rename.yes);
     }
 
-    /// `add` takes `--backup` or `--mirror` and not both, `edit` takes
-    /// `--role` with a role by name, and the options those replaced
-    /// are gone.
+    /// `add` and `edit` each take `--backup` or `--mirror` and not
+    /// both, `edit` clears a role with `--no-backup` or `--no-mirror`
+    /// when the remote has that role, and `--role` and `--no-role` are
+    /// gone.
     #[test]
-    fn add_takes_a_role_flag_and_edit_takes_a_role_by_name() {
-        for (flag, name, role) in [
-            ("--backup", "backup", RemoteRole::Backup),
-            ("--mirror", "mirror", RemoteRole::Mirror),
+    fn add_and_edit_take_a_role_flag() {
+        let remote = |role| Remote {
+            name: "up".to_string(),
+            url: "/srv/up.git".to_string(),
+            role,
+            push: Vec::new(),
+            fetch: Vec::new(),
+        };
+        for (flag, clear, role, other) in [
+            (
+                "--backup",
+                "--no-backup",
+                RemoteRole::Backup,
+                RemoteRole::Mirror,
+            ),
+            (
+                "--mirror",
+                "--no-mirror",
+                RemoteRole::Mirror,
+                RemoteRole::Backup,
+            ),
         ] {
             let Ok(RemoteCommand::Add(add)) = remote_command(&["add", "up", "/srv/up.git", flag])
             else {
                 panic!("not a remote add");
             };
             assert_eq!(add.role(), Some(role));
-            let Ok(RemoteCommand::Edit(edit)) = remote_command(&["edit", "up", "--role", name])
-            else {
+            let Ok(RemoteCommand::Edit(edit)) = remote_command(&["edit", "up", flag]) else {
                 panic!("not a remote edit");
             };
-            assert_eq!(edit.role, Some(role));
+            for recorded in [None, Some(role), Some(other)] {
+                assert_eq!(edit.role(&remote(recorded)), Ok(Some(Some(role))));
+            }
+            let Ok(RemoteCommand::Edit(edit)) = remote_command(&["edit", "up", clear]) else {
+                panic!("not a remote edit");
+            };
+            assert_eq!(edit.role(&remote(Some(role))), Ok(Some(None)));
+            assert_eq!(
+                edit.role(&remote(Some(other))),
+                Err(format!(
+                    "cannot clear the '{role}' role of up because its role is '{other}'"
+                ))
+            );
+            assert_eq!(
+                edit.role(&remote(None)),
+                Err(format!(
+                    "cannot clear the '{role}' role of up because it has no role"
+                ))
+            );
         }
+        let Ok(RemoteCommand::Edit(edit)) = remote_command(&["edit", "up", "--no-push"]) else {
+            panic!("not a remote edit");
+        };
+        assert_eq!(edit.role(&remote(Some(RemoteRole::Backup))), Ok(None));
         let Ok(RemoteCommand::Add(add)) = remote_command(&["add", "up", "/srv/up.git"]) else {
             panic!("not a remote add");
         };
@@ -744,16 +808,11 @@ mod tests {
             panic!("parsed two roles");
         };
         assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
-        let Err(err) = remote_command(&["edit", "up", "--role", "primary"]) else {
-            panic!("parsed an unknown role");
-        };
-        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
         for gone in [
             &["add", "up", "/srv/up.git", "--role", "backup"][..],
             &["add", "up", "/srv/up.git", "-b"],
-            &["edit", "up", "--backup"],
-            &["edit", "up", "--mirror"],
-            &["edit", "up", "--no-backup"],
+            &["edit", "up", "--role", "backup"],
+            &["edit", "up", "--no-role"],
         ] {
             let Err(err) = remote_command(gone) else {
                 panic!("parsed {gone:?}");

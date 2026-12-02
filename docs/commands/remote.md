@@ -53,9 +53,9 @@ to a remote given by its name. A Git URL or path given to a command has no
 role.
 
 A remote with a role records no objects to push or fetch. `--push` and
-`--fetch` are refused for it, and `gage remote edit --role` is refused for a
-remote that records objects to push or fetch until they are cleared with
-`--no-push` and `--no-fetch`.
+`--fetch` are refused for it, and `gage remote edit --backup` and `--mirror`
+are refused for a remote that records objects to push or fetch until they are
+cleared with `--no-push` and `--no-fetch`.
 
 ## remote add
 
@@ -101,8 +101,10 @@ gage remote edit [OPTIONS] <NAME>
 | Option                    | Description                                                              |
 | ------------------------- | ------------------------------------------------------------------------ |
 | `--url <URL>`             | Replace the remote URL                                                   |
-| `--role <ROLE>`           | Replace the remote's role: `backup` or `mirror`. See [Roles](#roles).   |
-| `--no-role`               | Clear the remote's role                                                  |
+| `--backup`                | Make the remote a backup remote. See [Roles](#roles).                    |
+| `--mirror`                | Make the remote a mirror. See [Roles](#roles).                           |
+| `--no-backup`             | Clear the backup role                                                    |
+| `--no-mirror`             | Clear the mirror role                                                    |
 | `--push <OBJECT>`         | Replace the objects `gage push` sends when no object is named (repeatable) |
 | `--add-push <OBJECT>`     | Add an object to push (repeatable)                                       |
 | `--remove-push <OBJECT>`  | Remove an object to push (repeatable)                                    |
@@ -115,13 +117,15 @@ gage remote edit [OPTIONS] <NAME>
 
 An `OBJECT` is a tag, an ID, or an ID prefix. `--push` cannot be combined with
 `--add-push`, `--remove-push`, or `--no-push`, and `--fetch` follows the same
-rule. Removing an object the remote does not record is an error. `--role`
-cannot be combined with `--no-role`.
+rule. Removing an object the remote does not record is an error. Only one of
+`--backup`, `--mirror`, `--no-backup`, and `--no-mirror` can be given.
+`--no-backup` is an error for a remote that is not a backup remote, and
+`--no-mirror` is an error for a remote that is not a mirror.
 
 One edit can clear the objects and set a role:
 
 ```cli
-gage remote edit offsite --no-push --no-fetch --role backup
+gage remote edit offsite --no-push --no-fetch --backup
 ```
 
 ## remote rename

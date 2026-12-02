@@ -380,7 +380,7 @@ fn a_role_is_set_listed_and_kept_apart_from_default_objects() {
     assert!(!ok(&home, &["remote", "list"]).contains(" new "));
 
     ok(&home, &["remote", "edit", "up", "--push", "work", "-y"]);
-    let out = refused(&home, &["remote", "edit", "up", "--role", "backup", "-y"]);
+    let out = refused(&home, &["remote", "edit", "up", "--backup", "-y"]);
     assert!(
         out.contains(
             "cannot set the role of up to 'backup' because it records objects to push - \
@@ -390,15 +390,12 @@ fn a_role_is_set_listed_and_kept_apart_from_default_objects() {
     );
     ok(
         &home,
-        &[
-            "remote",
-            "edit",
-            "up",
-            "--no-push",
-            "--role",
-            "backup",
-            "-y",
-        ],
+        &["remote", "edit", "up", "--no-push", "--backup", "-y"],
+    );
+    let out = refused(&home, &["remote", "edit", "up", "--no-mirror", "-y"]);
+    assert!(
+        out.contains("cannot clear the 'mirror' role of up because its role is 'backup'"),
+        "{out}"
     );
     ok(
         &home,
@@ -406,11 +403,16 @@ fn a_role_is_set_listed_and_kept_apart_from_default_objects() {
             "remote",
             "edit",
             "up",
-            "--no-role",
+            "--no-backup",
             "--fetch",
             "theirs",
             "-y",
         ],
+    );
+    let out = refused(&home, &["remote", "edit", "up", "--no-backup", "-y"]);
+    assert!(
+        out.contains("cannot clear the 'backup' role of up because it has no role"),
+        "{out}"
     );
     let listed = ok(&home, &["remote", "list"]);
     let up = listed.lines().find(|l| l.contains(" up ")).unwrap();
@@ -418,8 +420,8 @@ fn a_role_is_set_listed_and_kept_apart_from_default_objects() {
 
     for gone in [
         &["remote", "add", "x", &url, "--role", "backup", "-y"][..],
-        &["remote", "edit", "up", "--backup", "-y"],
-        &["remote", "edit", "up", "--no-backup", "-y"],
+        &["remote", "edit", "up", "--role", "backup", "-y"],
+        &["remote", "edit", "up", "--no-role", "-y"],
         &["merge", "up", "--type", "issue", "-y"],
         &["pull", "up", "--type", "issue", "-y"],
     ] {
