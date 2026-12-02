@@ -264,7 +264,7 @@ pub struct ScanRunArgs {
     ///
     /// Every session is scanned in full regardless of earlier scans,
     /// and no notes from earlier scans are carried forward.
-    #[arg(long)]
+    #[arg(short, long)]
     invalidate: bool,
 
     /// Run when a required attachment is missing

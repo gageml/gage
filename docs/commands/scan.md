@@ -42,7 +42,7 @@ scans sessions from the past 30 days capped at 20.
 | `-r, --sample <N>`              | Select N sessions at random                                         |
 | `-j, --jobs <N>`                | Tasks to run at once (default 10)                                   |
 | `--agent-jobs <N>`              | Agents to run at once across all tasks (default 8)                  |
-| `--invalidate`                  | Ignore prior work: scan every session in full and carry no notes forward |
+| `-i, --invalidate`              | Ignore prior work: scan every session in full and carry no notes forward |
 | `--ignore-missing-attachments`  | Start the scan when a required attachment is missing                |
 | `--ignore-missing-harness`      | Start the scan when the default driver's harness is missing         |
 | `-t, --tag <NAME>`              | Tag the new scan run                                                |
