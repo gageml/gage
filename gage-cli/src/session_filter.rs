@@ -7,7 +7,7 @@
 //! The same struct is used by `session add`, `dataset add`, and
 //! `scan`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -208,8 +208,8 @@ pub async fn select_sessions(
     let mut predicates = Vec::new();
 
     if let Some(value) = &filter.project {
-        let slug = resolve_project_in(&ctx, value).await?;
-        predicates.push(format!("project = '{}'", sql_str(&slug)));
+        let slugs = resolve_project_in(&ctx, value).await?;
+        predicates.push(project_predicate(&slugs));
     }
 
     if let Some(dir) = &filter.touches {
@@ -598,32 +598,90 @@ fn utf8_column<'a>(
 }
 
 /// Resolve a `--project` value against the projects recorded in the
-/// source. Slug forms are matched first; anything else resolves as a
-/// path through the driver's `project_for_path`.
+/// source, to the slugs it names. Slug forms are matched first;
+/// anything else resolves as a path through the driver's
+/// `project_for_path`. The result holds at least one slug. It holds
+/// more than one when the value is a name a listing shows for several
+/// projects, as for one directory name under two home directories.
 pub(crate) async fn resolve_project_in(
     ctx: &SessionContext,
     value: &str,
-) -> Result<String, SessionSelectError> {
-    let projects = known_projects(ctx)
+) -> Result<Vec<String>, SessionSelectError> {
+    let projects = shown_projects(ctx)
         .await
         .map_err(|e| SessionSelectError::Setup(e.to_string()))?;
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let home_slug = project_for_path(ctx, &home)
         .await
         .map_err(|e| SessionSelectError::Setup(e.to_string()))?;
-    if let Some(slug) = resolve_project_slug(value, &home_slug, &projects) {
-        return Ok(slug);
+    let slugs = resolve_project_slugs(value, &home_slug, &projects);
+    if !slugs.is_empty() {
+        return Ok(slugs);
     }
     let cwd = std::env::current_dir().map_err(|e| SessionSelectError::Setup(e.to_string()))?;
     let path = project_path_candidate(value, &home, &cwd);
     let slug = project_for_path(ctx, &path)
         .await
         .map_err(|e| SessionSelectError::Setup(e.to_string()))?;
-    if projects.contains(&slug) {
-        Ok(slug)
+    if projects.iter().any(|p| p.slug == slug) {
+        Ok(vec![slug])
     } else {
         Err(SessionSelectError::NoProject(value.to_string()))
     }
+}
+
+/// The predicate that keeps the sessions of the projects `slugs`
+/// names, which [`resolve_project_in`] returned.
+pub(crate) fn project_predicate(slugs: &[String]) -> String {
+    match slugs {
+        [slug] => format!("project = '{}'", sql_str(slug)),
+        _ => {
+            let literals: Vec<String> = slugs
+                .iter()
+                .map(|slug| format!("'{}'", sql_str(slug)))
+                .collect();
+            format!("project IN ({})", literals.join(", "))
+        }
+    }
+}
+
+/// A project recorded in a source, and the name a listing shows for
+/// it.
+pub(crate) struct ShownProject {
+    /// The project as the `session` table records it
+    slug: String,
+    /// The driver's unshortened display form of the slug
+    shown: String,
+}
+
+/// Every distinct project recorded in the source, each with the name
+/// the driver that recorded it shows. A project that two drivers
+/// recorded is listed once for each.
+async fn shown_projects(ctx: &SessionContext) -> anyhow::Result<Vec<ShownProject>> {
+    let sql = "SELECT DISTINCT project, driver FROM session WHERE project IS NOT NULL";
+    let registry = source::driver_registry();
+    let batches = ctx.sql(sql).await?.collect().await?;
+    let mut out = Vec::new();
+    for batch in &batches {
+        let slugs = utf8_column(batch.column(0), sql)?;
+        let drivers = utf8_column(batch.column(1), sql)?;
+        for i in 0..batch.num_rows() {
+            let slug = slugs.value(i);
+            // The store records `"<name> <version>"`, a source the
+            // name alone
+            let name = drivers.value(i);
+            let name = name.split_once(' ').map_or(name, |(name, _)| name);
+            let shown = match registry.for_name(name) {
+                Some(driver) => driver.format_project(slug, usize::MAX),
+                None => slug.to_string(),
+            };
+            out.push(ShownProject {
+                slug: slug.to_string(),
+                shown,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Every distinct `project` slug recorded in the source.
@@ -666,35 +724,42 @@ pub(crate) fn sql_str(s: &str) -> String {
     s.replace('\'', "''")
 }
 
-/// Resolve a `--project` value as a project slug recorded in the
-/// corpus. A value equal to a recorded slug names it, and no other
-/// value with a leading `-` names a slug. A value with no path
-/// separator is tried as the home-relative abbreviation `gage session
-/// list` shows (`home_slug` plus `-` plus the value), then with a
-/// leading `-` prepended. `None` when no slug form matches; the value
-/// is then a path.
-pub(crate) fn resolve_project_slug(
+/// Resolve a `--project` value to the project slugs recorded in the
+/// corpus that it names, in order. A value equal to a recorded slug
+/// names it alone, and no other value with a leading `-` names a
+/// slug. A value with no path separator names every project that
+/// `gage session list` shows by that name: the project under the
+/// user's home (`home_slug` plus `-` plus the value), and each project
+/// whose shown name is the value, which covers a project recorded
+/// under another home directory. When none is shown by that name, the
+/// value is tried with a leading `-` prepended. Empty when no slug
+/// form matches; the value is then a path.
+pub(crate) fn resolve_project_slugs(
     value: &str,
     home_slug: &str,
-    projects: &HashSet<String>,
-) -> Option<String> {
-    if projects.contains(value) {
-        return Some(value.to_string());
+    projects: &[ShownProject],
+) -> Vec<String> {
+    let recorded = |slug: &str| projects.iter().any(|p| p.slug == slug);
+    if recorded(value) {
+        return vec![value.to_string()];
     }
-    if value.starts_with('-') {
-        return None;
+    if value.starts_with('-') || value.contains('/') || value.starts_with('~') {
+        return Vec::new();
     }
-    if !value.contains('/') && !value.starts_with('~') {
-        let abbreviated = format!("{home_slug}-{value}");
-        if projects.contains(&abbreviated) {
-            return Some(abbreviated);
-        }
-        let full = format!("-{value}");
-        if projects.contains(&full) {
-            return Some(full);
-        }
+    let abbreviated = format!("{home_slug}-{value}");
+    let named: BTreeSet<&str> = projects
+        .iter()
+        .filter(|p| p.slug == abbreviated || p.shown == value)
+        .map(|p| p.slug.as_str())
+        .collect();
+    if !named.is_empty() {
+        return named.into_iter().map(str::to_string).collect();
     }
-    None
+    let full = format!("-{value}");
+    if recorded(&full) {
+        return vec![full];
+    }
+    Vec::new()
 }
 
 /// The directory a `--project` value names when it is a path: `~`
@@ -733,7 +798,6 @@ pub(crate) fn since_local_midnight() -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -750,8 +814,8 @@ mod tests {
     use super::{
         DIALOG_GUTTER, DialogError, MIN_PREVIEW_WIDTH, PREVIEW_SESSIONS, ProjectChoices,
         RIGHT_MARGIN, SessionFilterArgs, SessionLine, SessionSelect, SessionSelectError,
-        preview_width, project_path_candidate, resolve_project_slug, select_sessions,
-        session_lines, title_query,
+        ShownProject, preview_width, project_path_candidate, project_predicate,
+        resolve_project_slugs, select_sessions, session_lines, source, title_query,
     };
 
     fn attrs(title: Option<&str>) -> SessionAttrsRecord {
@@ -908,9 +972,66 @@ mod tests {
     const HOME_SLUG: &str = "-home-tester";
     const CWD: &str = "/work";
 
+    /// The slugs `value` names among the Claude projects `known`
+    fn resolve_all(value: &str, known: &[&str]) -> Vec<String> {
+        let driver = source::driver_registry().for_name("claude").unwrap();
+        let projects: Vec<ShownProject> = known
+            .iter()
+            .map(|slug| ShownProject {
+                slug: slug.to_string(),
+                shown: driver.format_project(slug, usize::MAX),
+            })
+            .collect();
+        resolve_project_slugs(value, HOME_SLUG, &projects)
+    }
+
+    /// The one slug `value` names among `known`, or none
     fn resolve(value: &str, known: &[&str]) -> Option<String> {
-        let projects: HashSet<String> = known.iter().map(|s| s.to_string()).collect();
-        resolve_project_slug(value, HOME_SLUG, &projects)
+        let mut slugs = resolve_all(value, known);
+        assert!(slugs.len() <= 1, "{value} names {slugs:?}");
+        slugs.pop()
+    }
+
+    /// The name a listing shows for a project under another user's
+    /// home directory names that project.
+    #[test]
+    fn a_shown_name_matches_a_project_under_another_home() {
+        assert_eq!(
+            resolve("adam-project", &["-home-eli2t-adam-project", "-home-eli2t"]).as_deref(),
+            Some("-home-eli2t-adam-project")
+        );
+        assert_eq!(
+            resolve("Code-gage", &["-Users-alice-Code-gage"]).as_deref(),
+            Some("-Users-alice-Code-gage")
+        );
+    }
+
+    /// A name a listing shows for several projects names all of them,
+    /// and a recorded slug names itself alone.
+    #[test]
+    fn a_shown_name_matches_every_project_shown_by_it() {
+        let known = [
+            "-home-tester-proj",
+            "-home-eli2t-proj",
+            "-home-eli2t-other",
+            "-work-proj",
+        ];
+        assert_eq!(
+            resolve_all("proj", &known),
+            ["-home-eli2t-proj", "-home-tester-proj"]
+        );
+        assert_eq!(
+            resolve_all("-home-eli2t-proj", &known),
+            ["-home-eli2t-proj"]
+        );
+        assert_eq!(
+            project_predicate(&resolve_all("proj", &known)),
+            "project IN ('-home-eli2t-proj', '-home-tester-proj')"
+        );
+        assert_eq!(
+            project_predicate(&resolve_all("other", &known)),
+            "project = '-home-eli2t-other'"
+        );
     }
 
     fn path(value: &str) -> PathBuf {

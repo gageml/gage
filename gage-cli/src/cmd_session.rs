@@ -45,8 +45,8 @@ use crate::human::{count, format_elapsed_ms};
 use crate::progress;
 use crate::session_filter::{
     FILTER_ARG_NAMES, SINCE_HELP, STORED_LAST_ACTIVE, SessionFilterArgs, SessionLine,
-    SessionSelect, SessionSelectError, native_session_lines, preview_sessions, resolve_project_in,
-    select_sessions, sql_str,
+    SessionSelect, SessionSelectError, native_session_lines, preview_sessions, project_predicate,
+    resolve_project_in, select_sessions, sql_str,
 };
 use crate::size_limit::SizeLimitArgs;
 use crate::source;
@@ -208,6 +208,13 @@ pub struct SessionViewArgs {
     /// comma-separated list of them ("10-20,42"), the selection a
     /// session target carries; the view opens at the first line
     pub session: Option<String>,
+
+    /// Limit session list to project (path or name)
+    ///
+    /// The list the view picks a session from shows the sessions of
+    /// PROJECT alone. A SESSION of any project is opened as given
+    #[arg(short = 'p', long, value_name = "PROJECT", allow_hyphen_values = true)]
+    pub project: Option<String>,
 
     #[command(flatten)]
     pub view: ViewOptionArgs,
@@ -525,8 +532,8 @@ async fn project_predicates(
     let Some(value) = project else {
         return Ok(Vec::new());
     };
-    let slug = resolve_project_in(ctx, value).await?;
-    Ok(vec![format!("project = '{}'", sql_str(&slug))])
+    let slugs = resolve_project_in(ctx, value).await?;
+    Ok(vec![project_predicate(&slugs)])
 }
 
 fn stored_drivers(registry: &DriverRegistry, rows: &[Row]) -> anyhow::Result<Vec<Arc<dyn Driver>>> {
@@ -1912,10 +1919,11 @@ pub async fn view(
     let (prefix, line, options) =
         view_target(command, "gage query", args.session.as_deref(), &args.view)?;
     // No session arg: the view opens with its session picker dialog.
+    let project = args.project.as_deref();
     let result = if stored || stored_remote.is_some() {
-        view_stored(stored_remote.as_deref(), prefix, line, options).await
+        view_stored(stored_remote.as_deref(), prefix, project, line, options).await
     } else {
-        view_native(source.as_deref(), prefix, line, options).await
+        view_native(source.as_deref(), prefix, project, line, options).await
     };
     result.map_err(|e| anyhow!("{command}: {e}").into())
 }
@@ -1989,11 +1997,27 @@ fn split_view_target(arg: &str) -> Result<(&str, Option<u32>), Box<dyn Error>> {
     Ok((prefix, Some(first)))
 }
 
+/// The backend with its picker limited to the projects the
+/// `--project` value names, or as given without one. The value
+/// resolves against the projects of the backend's sessions the way a
+/// listing's does, and a value naming no recorded project is an error.
+async fn limit_to_project(
+    backend: Backend,
+    project: Option<&str>,
+) -> Result<Backend, Box<dyn Error>> {
+    let Some(value) = project else {
+        return Ok(backend);
+    };
+    let slugs = resolve_project_in(backend.context(), value).await?;
+    Ok(backend.with_projects(slugs))
+}
+
 /// View a session of the store, or with `remote` a session fetched
-/// from that remote.
+/// from that remote. `project` limits the picker's sessions.
 async fn view_stored(
     remote: Option<&str>,
     prefix: Option<&str>,
+    project: Option<&str>,
     line: Option<u32>,
     options: ViewOptions,
 ) -> Result<(), Box<dyn Error>> {
@@ -2003,16 +2027,19 @@ async fn view_stored(
             Some(prefix) => Some(SessionStore::from(&store).get(prefix)?.id),
             None => None,
         };
-        let backend = Backend::stored(store).await;
+        let backend = limit_to_project(Backend::stored(store).await, project).await?;
         Ok::<_, Box<dyn Error>>((backend, id))
     })
     .await?;
     session_view::run(backend, id.as_deref(), line, options).await
 }
 
+/// View a session of a native source. `project` limits the picker's
+/// sessions.
 async fn view_native(
     source: Option<&str>,
     prefix: Option<&str>,
+    project: Option<&str>,
     line: Option<u32>,
     options: ViewOptions,
 ) -> Result<(), Box<dyn Error>> {
@@ -2031,7 +2058,7 @@ async fn view_native(
             }
         };
         opened.close()?;
-        let backend = Backend::native(&spec).open().await?;
+        let backend = limit_to_project(Backend::native(&spec).open().await?, project).await?;
         Ok::<_, Box<dyn Error>>((backend, id))
     })
     .await?;
@@ -2632,6 +2659,67 @@ mod tests {
         let mut filtered = no_filter();
         filtered.all = true;
         assert!(!selects_one_session(&args(&["7260"], filtered)));
+    }
+
+    /// `session view` takes `--project` alone and with a session, and
+    /// a project name may begin with a hyphen.
+    #[test]
+    fn view_takes_a_project_with_and_without_a_session() {
+        let view = |argv: &[&str]| {
+            let cli = Cli::try_parse_from([&["gage", "session", "view"], argv].concat()).unwrap();
+            let Command::Session {
+                command: SessionCommand::View(args),
+                ..
+            } = cli.command
+            else {
+                panic!("not a session view command");
+            };
+            (args.session, args.project)
+        };
+        assert_eq!(view(&[]), (None, None));
+        assert_eq!(view(&["-p", "-w-proj"]), (None, Some("-w-proj".into())));
+        assert_eq!(
+            view(&["7260", "--project", "~/Code/gage"]),
+            (Some("7260".into()), Some("~/Code/gage".into()))
+        );
+    }
+
+    /// The view's picker is limited to the project a `--project` value
+    /// resolves to, and a value naming no stored project is an error.
+    #[tokio::test]
+    async fn view_limits_its_backend_to_the_resolved_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
+        gage_store::init(&path).unwrap();
+        let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
+        let claude = tmp.path().join("claude");
+        add_stored(
+            &store,
+            &claude,
+            "-w-proj",
+            "11111111-2222-3333-4444-555555555555",
+        );
+        add_stored(
+            &store,
+            &claude,
+            "-w-other",
+            "22222222-2222-3333-4444-555555555555",
+        );
+        let store = Arc::new(Mutex::new(store));
+
+        let backend = Backend::shared(Arc::clone(&store)).await;
+        assert_eq!(backend.list_recent(10, 0).await.unwrap().len(), 2);
+        let backend = limit_to_project(backend, None).await.unwrap();
+        assert_eq!(backend.list_recent(10, 0).await.unwrap().len(), 2);
+        let backend = limit_to_project(backend, Some("-w-proj")).await.unwrap();
+        assert_eq!(backend.list_recent(10, 0).await.unwrap().len(), 1);
+
+        let backend = Backend::shared(store).await;
+        let Err(err) = limit_to_project(backend, Some("nope")).await else {
+            panic!("an unknown project was accepted");
+        };
+        assert_eq!(err.to_string(), "no sessions for project 'nope'");
     }
 
     #[test]

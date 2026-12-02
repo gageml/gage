@@ -174,9 +174,15 @@ the view at a session line, as in `7260:2956`. `LINES` is a line (`42`), a
 range (`10-20`), or a comma-separated list of them (`10-20,42`). The view opens
 at the first line.
 
-| Option                    | Description                    |
-| ------------------------- | ------------------------------ |
-| `-v, --options <OPTIONS>` | View options (comma-separated) |
+`--project` limits the list to the sessions of one project. This is the list
+the view opens with when you omit the ID, and the list the view shows when you
+open another session from it. `PROJECT` is a directory or a project name as a
+listing shows it. A `SESSION` of any project opens as given.
+
+| Option                    | Description                                      |
+| ------------------------- | ------------------------------------------------ |
+| `-p, --project <PROJECT>` | Limit session list to project (path or name)     |
+| `-v, --options <OPTIONS>` | View options (comma-separated)                   |
 
 Each view option has a short and a long name. A leading `!` turns an option
 off, as in `!user`.

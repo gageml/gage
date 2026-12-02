@@ -6,6 +6,21 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 [Keep a Changelog]: https://keepachangelog.com/en/1.1.0/
 [semantic versioning]: https://semver.org/spec/v2.0.0.html
 
+## [Unreleased]
+
+### Enhancements
+
+- `gage session view` takes `-p, --project` to limit the list it picks a session
+  from to one project. The value is a directory or a project name as a listing
+  shows it
+
+### Fixes
+
+- `--project` accepts the name a listing shows for a project that was recorded
+  under another home directory, as in a store with sessions merged from another
+  user. It failed with "no sessions for project". A name that a listing shows
+  for several projects selects the sessions of all of them
+
 ## [0.8.0]
 
 ### Breaking changes

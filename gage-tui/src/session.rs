@@ -38,6 +38,10 @@ pub struct Backend {
     ctx: SessionContext,
     kind: Kind,
     registry: Arc<DriverRegistry>,
+    /// The projects the session-open picker is limited to, as the
+    /// `session` table records them. Without one the picker lists
+    /// every session.
+    projects: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -146,6 +150,7 @@ impl Backend {
                 remote,
             },
             registry: Arc::new(DriverRegistry::builtin()),
+            projects: Vec::new(),
         }
     }
 
@@ -164,7 +169,21 @@ impl Backend {
                 remote: false,
             },
             registry: Arc::new(DriverRegistry::builtin()),
+            projects: Vec::new(),
         }
+    }
+
+    /// Limit the session-open picker to the sessions of `projects`,
+    /// each a project as the `session` table records it. Opening a
+    /// session by id is not limited.
+    pub fn with_projects(mut self, projects: Vec<String>) -> Self {
+        self.projects = projects;
+        self
+    }
+
+    /// The query context over the backend's sessions
+    pub fn context(&self) -> &SessionContext {
+        &self.ctx
     }
 
     /// True over a native source, whose ids are the driver's
@@ -580,15 +599,26 @@ impl Backend {
     }
 
     /// One page of recent sessions, newest first, for the session-open
-    /// picker: `limit` rows starting `offset` rows in.
+    /// picker: `limit` rows starting `offset` rows in. A backend
+    /// limited to projects lists the sessions of those projects alone.
     pub async fn list_recent(
         &self,
         limit: usize,
         offset: usize,
     ) -> Result<Vec<SessionListItem>, Box<dyn Error>> {
+        let filter = if self.projects.is_empty() {
+            String::new()
+        } else {
+            let literals: Vec<String> = self
+                .projects
+                .iter()
+                .map(|project| format!("'{}'", sql_str(project)))
+                .collect();
+            format!(" WHERE project IN ({})", literals.join(", "))
+        };
         let sql = format!(
             "SELECT id, id_display, project, title, modified, driver \
-             FROM session ORDER BY modified DESC LIMIT {limit} OFFSET {offset}"
+             FROM session{filter} ORDER BY modified DESC LIMIT {limit} OFFSET {offset}"
         );
         let batches = self.ctx.sql(&sql).await?.collect().await?;
         let mut items = Vec::new();
@@ -753,6 +783,7 @@ impl NativeBackend {
             ctx: ctx.build_source(&spec)?,
             kind: Kind::Native { driver },
             registry: Arc::new(registry),
+            projects: Vec::new(),
         })
     }
 }
@@ -1336,6 +1367,41 @@ pub(crate) mod tests {
         let blob = attachment.file("blob.bin").unwrap();
         assert_eq!(blob.size, 3);
         assert_eq!(blob.text, None);
+    }
+
+    /// A backend limited to projects lists the sessions of those
+    /// projects alone in the picker, and still loads a session of any
+    /// project by id.
+    #[tokio::test]
+    async fn a_project_limits_the_picker_and_not_a_load_by_id() {
+        let f = fixture();
+        let open = || async {
+            Backend::native(&f.spec)
+                .cache_root(&f.cache_root)
+                .open()
+                .await
+                .unwrap()
+        };
+        let recent = open().await.list_recent(10, 0).await.unwrap();
+        assert_eq!(recent.len(), 1);
+
+        let limited = |projects: &[&str]| projects.iter().map(|p| p.to_string()).collect();
+        let backend = open()
+            .await
+            .with_projects(limited(&["-w-other", "-w-proj"]));
+        let recent = backend.list_recent(10, 0).await.unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].id, f.native_id);
+
+        let backend = open().await.with_projects(limited(&["-w-other"]));
+        assert!(backend.list_recent(10, 0).await.unwrap().is_empty());
+        let doc = backend.load(&f.native_id).await.unwrap();
+        assert_eq!(doc.entries.len(), 2);
+
+        let stored = Backend::stored(f.store)
+            .await
+            .with_projects(limited(&["-w-other"]));
+        assert!(stored.list_recent(10, 0).await.unwrap().is_empty());
     }
 
     /// The native backend reads the same session by native id, with
