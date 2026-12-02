@@ -175,8 +175,9 @@ enum ScanCommand {
     View(ScanViewArgs),
     /// Delete scan runs
     ///
-    /// Deletes each scan run and the notes and issues it wrote. Notes
-    /// carried from earlier scan runs are kept.
+    /// Deletes each scan run, the notes and issues it wrote, and the
+    /// sessions of its agents. Notes carried from earlier scan runs are
+    /// kept.
     Delete(ScanDeleteArgs),
 }
 
@@ -1565,6 +1566,7 @@ fn delete(args: ScanDeleteArgs) -> Result<(), CliError> {
         dialog::step_list("Scan runs", ids.iter().map(|id| short_uuid(id).to_string()))?;
 
         cli::log::remark("Notes and issues that no other scan run or issue uses are deleted")?;
+        cli::log::remark("Agent sessions that no dataset or share holds are deleted")?;
         dialog::confirm_irreversible(args.yes)?;
 
         let mut deleted = 0;
@@ -1577,6 +1579,8 @@ fn delete(args: ScanDeleteArgs) -> Result<(), CliError> {
                     counts.issues += d.issues.len();
                     counts.notes_kept += d.notes_kept.len();
                     counts.issues_kept += d.issues_kept.len();
+                    counts.agent_sessions += d.agent_sessions.len();
+                    counts.agent_sessions_kept += d.agent_sessions_kept.len();
                 }
                 Err(e) => cli::log::warning(format!("{}: {e}", short_uuid(id)))?,
             }
@@ -1588,27 +1592,37 @@ fn delete(args: ScanDeleteArgs) -> Result<(), CliError> {
     })
 }
 
-/// The notes and issues a delete of scan runs tombstoned and kept.
+/// The notes, issues, and agent sessions a delete of scan runs
+/// tombstoned and kept.
 #[derive(Default)]
 struct CascadeCounts {
     notes: usize,
     issues: usize,
     notes_kept: usize,
     issues_kept: usize,
+    agent_sessions: usize,
+    agent_sessions_kept: usize,
 }
 
 fn delete_outro(deleted: usize, counts: &CascadeCounts) -> String {
     let mut outro = format!(
-        "Deleted {}, {}, {}",
+        "Deleted {}, {}, {}, {}",
         count(deleted, "scan run"),
         count(counts.notes, "note"),
-        count(counts.issues, "issue")
+        count(counts.issues, "issue"),
+        count(counts.agent_sessions, "agent session")
     );
     if counts.notes_kept + counts.issues_kept > 0 {
         outro.push_str(&format!(
             "; kept {}, {} used by other scan runs or issues",
             count(counts.notes_kept, "note"),
             count(counts.issues_kept, "issue")
+        ));
+    }
+    if counts.agent_sessions_kept > 0 {
+        outro.push_str(&format!(
+            "; kept {} held by datasets or shares",
+            count(counts.agent_sessions_kept, "agent session")
         ));
     }
     outro
@@ -2698,17 +2712,19 @@ mod tests {
         };
         assert_eq!(
             delete_outro(1, &none_kept),
-            "Deleted 1 scan run, 2 notes, 1 issue"
+            "Deleted 1 scan run, 2 notes, 1 issue, 0 agent sessions"
         );
         let some_kept = CascadeCounts {
             notes: 2,
             issues: 0,
             notes_kept: 1,
             issues_kept: 3,
+            agent_sessions: 4,
+            agent_sessions_kept: 1,
         };
         assert_eq!(
             delete_outro(2, &some_kept),
-            "Deleted 2 scan runs, 2 notes, 0 issues; kept 1 note, 3 issues used by other scan runs or issues"
+            "Deleted 2 scan runs, 2 notes, 0 issues, 4 agent sessions; kept 1 note, 3 issues used by other scan runs or issues; kept 1 agent session held by datasets or shares"
         );
     }
 }

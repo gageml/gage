@@ -25,6 +25,10 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 
 ### Fixes
 
+- `gage scan delete` deletes the sessions of the agents that the scan run ran.
+  It left them in the store, where nothing linked them. An agent session that a
+  dataset or a share holds is kept, and the command reports the number deleted
+  and the number kept
 - `--project` accepts the name a listing shows for a project that was recorded
   under another home directory, as in a store with sessions merged from another
   user. It failed with "no sessions for project". A name that a listing shows

@@ -33,14 +33,15 @@ use std::path::{Path, PathBuf};
 use gage_core::uuid::is_id;
 use serde::{Deserialize, Serialize};
 
-use crate::dataset::OBJECT_TYPE as DATASET_TYPE;
+use crate::dataset::{DatasetStore, OBJECT_TYPE as DATASET_TYPE};
 use crate::git::EntryKind;
 use crate::index::{ObjectQuery, Order, SelectedTip};
 use crate::issue::{IssueStore, OBJECT_TYPE as ISSUE_TYPE};
 use crate::note::{NoteStore, OBJECT_TYPE as NOTE_TYPE};
 use crate::object::{ObjectTree, require_header_type, require_type};
 use crate::scan_dir::ScanDirLayout;
-use crate::session::{OBJECT_TYPE as SESSION_TYPE, build_files_tree_inner};
+use crate::session::{OBJECT_TYPE as SESSION_TYPE, SessionStore, build_files_tree_inner};
+use crate::share::ShareStore;
 use crate::writer::{TreeInput, mktree, write_blob};
 use crate::{Store, StoreError};
 
@@ -309,6 +310,11 @@ pub struct ScanDeleted {
     pub notes_kept: Vec<String>,
     /// The issues the scan wrote that another scan links
     pub issues_kept: Vec<String>,
+    /// The sessions of the scan's agents that were tombstoned
+    pub agent_sessions: Vec<String>,
+    /// The sessions of the scan's agents that a dataset or a share
+    /// holds
+    pub agent_sessions_kept: Vec<String>,
 }
 
 /// A read-only view of a scan's files. Paths are `/`-separated and
@@ -542,18 +548,22 @@ impl ScanStore<'_> {
         Ok(object.header.id)
     }
 
-    /// Delete a scan and the notes and issues it wrote, named by
-    /// `notes.link` and `issues.link`, less the ones something else
-    /// uses. A note or issue is kept, unchanged, when the current
+    /// Delete a scan, the notes and issues it wrote, named by
+    /// `notes.link` and `issues.link`, and the sessions of its agents,
+    /// named by each task's `agents.link`, less the ones something
+    /// else uses. A note or issue is kept, unchanged, when the current
     /// commit of another live scan or of a live issue links any commit
     /// of it: a keyed issue that two scans wrote, or a note that a
     /// later scan carried. A note's target does not keep the target.
-    /// Carried notes stay, since the scan did not write them. A note
-    /// or issue deleted since the scan wrote it is skipped.
+    /// Carried notes stay, since the scan did not write them. An agent
+    /// session is kept, unchanged, when a live dataset or share holds
+    /// it. A note, issue, or agent session deleted since the scan
+    /// linked it is skipped.
     ///
     /// The issues go first, so an issue this delete tombstones does
     /// not keep the notes it cites. The scan goes last, so a failure
-    /// among the notes and issues leaves the scan in place.
+    /// among the notes, issues, and agent sessions leaves the scan in
+    /// place.
     pub fn delete_cascade(&self, id_or_prefix: &str) -> Result<ScanDeleted, StoreError> {
         let object = self.store.resolve_typed(id_or_prefix, OBJECT_TYPE)?;
         let content = ScanContent::from_files(&CommitFiles {
@@ -584,6 +594,7 @@ impl ScanStore<'_> {
                 Err(e) => return Err(e),
             }
         }
+        let (agent_sessions, agent_sessions_kept) = self.delete_agent_sessions(&content.tasks)?;
         self.store.delete(&object, "scan delete")?;
         Ok(ScanDeleted {
             scan,
@@ -591,6 +602,8 @@ impl ScanStore<'_> {
             issues: issues_deleted,
             notes_kept,
             issues_kept,
+            agent_sessions,
+            agent_sessions_kept,
         })
     }
 
@@ -613,6 +626,57 @@ impl ScanStore<'_> {
             .store
             .linked_by_tips(&ids, &[OBJECT_TYPE, ISSUE_TYPE], scan)?;
         Ok(ids.into_iter().partition(|id| !linked.contains(id)))
+    }
+
+    /// Tombstone the agent sessions `tasks` link, less the ones a live
+    /// dataset or share holds. Returns the ids tombstoned and the ids
+    /// kept, each once in link order. A session deleted since its
+    /// task linked it is in neither.
+    fn delete_agent_sessions(
+        &self,
+        tasks: &[ScanTask],
+    ) -> Result<(Vec<String>, Vec<String>), StoreError> {
+        let mut ids: Vec<String> = Vec::new();
+        for sha in tasks.iter().flat_map(|task| &task.agent_sessions) {
+            let id = self.store.read_header(sha)?.id;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let mut held: Vec<String> = DatasetStore::from(self.store)
+            .containing(&ids)?
+            .into_iter()
+            .flat_map(|members| members.session_ids)
+            .collect();
+        held.extend(
+            ShareStore::from(self.store)
+                .containing(&ids)?
+                .into_iter()
+                .flat_map(|members| members.session_ids),
+        );
+
+        let sessions = SessionStore::from(self.store);
+        let mut deleted = Vec::new();
+        let mut kept = Vec::new();
+        for id in ids {
+            if held.contains(&id) {
+                kept.push(id);
+                continue;
+            }
+            match sessions.get(&id) {
+                Ok(record) => {
+                    sessions.tombstone(&record)?;
+                    deleted.push(id);
+                }
+                // Already deleted since the task linked it
+                Err(StoreError::ObjectDeleted(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok((deleted, kept))
     }
 
     /// The commit at `sha` must be a live object of `object_type`.
@@ -2283,6 +2347,8 @@ mod tests {
                 issues: vec![issue.clone()],
                 notes_kept: Vec::new(),
                 issues_kept: Vec::new(),
+                agent_sessions: Vec::new(),
+                agent_sessions_kept: Vec::new(),
             }
         );
         assert!(matches!(
@@ -2408,6 +2474,8 @@ mod tests {
                 issues: Vec::new(),
                 notes_kept: Vec::new(),
                 issues_kept: vec![issue.clone()],
+                agent_sessions: Vec::new(),
+                agent_sessions_kept: Vec::new(),
             }
         );
         assert_eq!(tip(&store, &issue), second, "the kept issue is unchanged");
@@ -2461,6 +2529,8 @@ mod tests {
                 issues: Vec::new(),
                 notes_kept: vec![early.clone()],
                 issues_kept: Vec::new(),
+                agent_sessions: Vec::new(),
+                agent_sessions_kept: Vec::new(),
             }
         );
         assert_eq!(tip(&store, &early), early_sha, "the kept note is unchanged");
@@ -2501,6 +2571,8 @@ mod tests {
                 issues: vec![own_issue.clone()],
                 notes_kept: vec![cited.clone()],
                 issues_kept: Vec::new(),
+                agent_sessions: Vec::new(),
+                agent_sessions_kept: Vec::new(),
             }
         );
         assert!(matches!(
@@ -2509,6 +2581,68 @@ mod tests {
         ));
         notes.get(&cited).unwrap();
         issues.get(&other_issue).unwrap();
+    }
+
+    /// A stored agent session with the given native id. Returns its
+    /// object id and commit.
+    fn new_agent_session(store: &Store, native_id: &str) -> (String, String) {
+        let mut native = FakeSession {
+            id: native_id.into(),
+            source: format!("fake:{native_id}"),
+            content: "{}\n".into(),
+            attrs: FakeAttrs,
+        };
+        let added = SessionStore::from(store)
+            .with_origin(format!("session+task:SCANA/hello:greet/{native_id}"))
+            .add(&FakeDriver, &mut native)
+            .unwrap();
+        (added.id, added.commit_sha)
+    }
+
+    #[test]
+    fn delete_cascade_tombstones_agent_sessions_and_keeps_one_a_dataset_holds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, _fsck) = open_store(tmp.path());
+        let sessions = SessionStore::from(&store);
+        let (free, free_sha) = new_agent_session(&store, "agent-1");
+        let (held, held_sha) = new_agent_session(&store, "agent-2");
+        let (gone, gone_sha) = new_agent_session(&store, "agent-3");
+        let datasets = DatasetStore::from(&store);
+        let dataset = datasets.create().unwrap();
+        datasets
+            .sessions_link_commits(&dataset, slice::from_ref(&held_sha))
+            .unwrap();
+        // Two tasks ran agents
+        let scan = scan_linking(
+            tmp.path(),
+            &store,
+            &[
+                ("tasks/local/hello/greet/agents.link", &[free_sha, held_sha]),
+                ("tasks/local/hello/fail/agents.link", &[gone_sha]),
+            ],
+        );
+        // A session deleted after its task linked it is skipped
+        sessions.tombstone(&sessions.get(&gone).unwrap()).unwrap();
+
+        let deleted = ScanStore::from(&store).delete_cascade(&scan).unwrap();
+
+        assert_eq!(
+            deleted,
+            ScanDeleted {
+                scan,
+                notes: Vec::new(),
+                issues: Vec::new(),
+                notes_kept: Vec::new(),
+                issues_kept: Vec::new(),
+                agent_sessions: vec![free.clone()],
+                agent_sessions_kept: vec![held.clone()],
+            }
+        );
+        assert!(matches!(
+            sessions.get(&free).unwrap_err(),
+            StoreError::ObjectDeleted(x) if x == free
+        ));
+        sessions.get(&held).unwrap();
     }
 
     #[test]
