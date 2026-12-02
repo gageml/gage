@@ -38,6 +38,4 @@ compares: new, same, or differs. Objects follow as a count by state. Nothing is
 transferred or written. `--list` accepts a URL or path as well as a remote
 name, and a remote of any role.
 
-A fetch ends by printing the `gage merge` command that merges what it fetched.
-
 To copy data in the other direction, see [`gage push`](/commands/push).

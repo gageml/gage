@@ -128,12 +128,6 @@ pub fn main(args: FetchArgs) -> Result<(), CliError> {
             .collect(),
     };
     println!("{}", fetched_line(&remote, &fetched));
-    if !fetched.is_empty() {
-        println!(
-            "Merge into store with: {}",
-            merge_command(&remote, &objects, mirror)
-        );
-    }
     Ok(())
 }
 
@@ -518,16 +512,6 @@ fn fetched_line(remote: &str, fetched: &HashSet<String>) -> String {
     )
 }
 
-/// The merge that takes what a fetch of `objects` brought. A merge
-/// from a mirror names its objects.
-fn merge_command(remote: &str, objects: &Objects, mirror: bool) -> String {
-    match objects {
-        Objects::All if mirror => format!("gage merge {remote} <OBJECT>..."),
-        Objects::All => format!("gage merge {remote} --all"),
-        Objects::Named(objects) => format!("gage merge {remote} {}", objects.join(" ")),
-    }
-}
-
 #[cfg(test)]
 pub mod tests {
     use std::path::Path;
@@ -691,23 +675,7 @@ pub mod tests {
     }
 
     #[test]
-    fn the_merge_hint_repeats_what_was_fetched() {
-        assert_eq!(
-            merge_command("up", &Objects::All, false),
-            "gage merge up --all"
-        );
-        assert_eq!(
-            merge_command(
-                "up",
-                &Objects::Named(vec!["v1".into(), "7zz".into()]),
-                false
-            ),
-            "gage merge up v1 7zz"
-        );
-        assert_eq!(
-            merge_command("site", &Objects::All, true),
-            "gage merge site <OBJECT>..."
-        );
+    fn a_fetch_that_took_nothing_says_so() {
         assert_eq!(
             fetched_line("up", &HashSet::new()),
             "Nothing to fetch from up"

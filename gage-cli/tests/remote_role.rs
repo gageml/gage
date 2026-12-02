@@ -275,10 +275,7 @@ fn a_mirror_is_fetched_whole_merged_from_by_name_and_never_sent_to() {
         out.contains("Fetched from site: 2 objects, 0 tags"),
         "{out}"
     );
-    assert!(
-        out.contains("Merge into store with: gage merge site <OBJECT>..."),
-        "{out}"
-    );
+    assert!(!out.contains("gage merge"), "{out}");
     ok(&home, &["fetch", "site", "--all", "-y"]);
     assert_eq!(
         object_ids(&home.join("store.git")),
