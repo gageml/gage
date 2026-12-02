@@ -410,7 +410,7 @@ async fn list(args: ScanListArgs) -> Result<(), CliError> {
 
     let header: Vec<String> = [
         "Id", "Tasks", "Sessions", "Issues", "Notes", "Errors", "Cost", "Status", "Duration",
-        "Label", "Created",
+        "Tags", "Created",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -423,6 +423,10 @@ async fn list(args: ScanListArgs) -> Result<(), CliError> {
         .modify(Rows::first(), s::tty(Color::FG_BRIGHT_YELLOW))
         .modify(Columns::new(1..7), Alignment::right())
         .modify(Columns::one(7).not(Rows::first()), s::dim())
+        .modify(
+            Columns::one(9).not(Rows::first()),
+            s::tty(Color::FG_BRIGHT_CYAN),
+        )
         .modify(Columns::last().not(Rows::first()), s::dim());
     println!("{table}");
 
@@ -441,7 +445,8 @@ async fn list_rows(
 ) -> datafusion::error::Result<Vec<Vec<String>>> {
     let sql = format!(
         "SELECT s.id, s.id_prefix, s.tasks, s.failed, s.canceled, s.started, s.stopped, \
-                ss.n, sn.n, sc.usd, sc.incomplete \
+                ss.n, sn.n, sc.usd, sc.incomplete, \
+                arrow_cast(COALESCE(t.names, ''), 'Utf8') AS tags \
          FROM scan s \
          LEFT JOIN (SELECT scan_id, COUNT(*) AS n FROM scan_session GROUP BY scan_id) ss \
               ON ss.scan_id = s.id \
@@ -451,6 +456,8 @@ async fn list_rows(
                            BOOL_OR(cost_usd IS NULL) AS incomplete \
                     FROM scan_task_agent GROUP BY scan_id) sc \
               ON sc.scan_id = s.id \
+         LEFT JOIN (SELECT id, string_agg(name, ', ' ORDER BY name) AS names FROM tag \
+                    GROUP BY id) t ON t.id = s.id \
          ORDER BY s.modified DESC LIMIT {show}"
     );
     let mut rows: Vec<Vec<String>> = Vec::new();
@@ -466,6 +473,7 @@ async fn list_rows(
         let notes = column::<Int64Array>(batch, 8);
         let usd = column::<Float64Array>(batch, 9);
         let incomplete = column::<BooleanArray>(batch, 10);
+        let tags = column::<StringArray>(batch, 11);
         for i in 0..batch.num_rows() {
             let id = ids.value(i);
             let shown = if full_id { id } else { short_uuid(id) };
@@ -489,7 +497,7 @@ async fn list_rows(
                 }
                 .to_string(),
                 format_duration(Duration::from_millis(elapsed)),
-                String::new(),
+                tags.value(i).to_string(),
                 format_elapsed_ms(started.value(i)),
             ]);
         }
@@ -678,7 +686,8 @@ impl StoreHost {
             .build()
             .await;
         let sql = "SELECT s.id, s.id_display, s.tasks, s.canceled, s.started, s.stopped, \
-                          s.created, ss.n, si.n, sn.n \
+                          s.created, ss.n, si.n, sn.n, \
+                          arrow_cast(COALESCE(t.names, ''), 'Utf8') AS tags \
                    FROM scan s \
                    LEFT JOIN (SELECT scan_id, COUNT(*) AS n FROM scan_session GROUP BY scan_id) ss \
                         ON ss.scan_id = s.id \
@@ -686,6 +695,8 @@ impl StoreHost {
                         ON si.scan_id = s.id \
                    LEFT JOIN (SELECT scan_id, COUNT(*) AS n FROM scan_note GROUP BY scan_id) sn \
                         ON sn.scan_id = s.id \
+                   LEFT JOIN (SELECT id, string_agg(name, ', ' ORDER BY name) AS names \
+                              FROM tag GROUP BY id) t ON t.id = s.id \
                    ORDER BY s.modified DESC";
         let mut rows = Vec::new();
         for batch in &query(&ctx, sql).await? {
@@ -699,6 +710,7 @@ impl StoreHost {
             let sessions = column::<Int64Array>(batch, 7);
             let issues = column::<Int64Array>(batch, 8);
             let notes = column::<Int64Array>(batch, 9);
+            let tags = column::<StringArray>(batch, 10);
             for i in 0..batch.num_rows() {
                 let count = |arr: &Int64Array| {
                     if arr.is_valid(i) {
@@ -720,7 +732,7 @@ impl StoreHost {
                         "completed"
                     },
                     duration: elapsed(started, stopped, i),
-                    label: String::new(),
+                    tags: tags.value(i).to_string(),
                     created_ms: created.value(i),
                 });
             }
@@ -834,7 +846,6 @@ impl StoreHost {
 
         Ok(ScanModel {
             scan_id: short_uuid(&id).to_string(),
-            label: None,
             log_key: Some(id),
             total: counts.0,
             progress: counts.1,
@@ -2572,6 +2583,59 @@ mod tests {
         ];
         expected.sort();
         assert_eq!(costs, expected);
+    }
+
+    /// The Tags column and the picker's tags hold a scan's tag names
+    /// in name order, and are empty for a scan without a tag.
+    #[tokio::test]
+    async fn list_rows_show_each_scans_tags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("store.git");
+        gage_store::set_site("tester@testhost").unwrap();
+        gage_store::init(&path).unwrap();
+        let store = Store::open_with_cache_root(&path, &tmp.path().join("cache")).unwrap();
+        let tagged = new_uuid();
+        let untagged = new_uuid();
+        store_scan(&store, tmp.path(), &tagged, &[]);
+        store_scan(&store, tmp.path(), &untagged, &[]);
+        let tags = TagStore::from(&store);
+        tags.add("nightly", &tagged, false).unwrap();
+        tags.add("baseline", &tagged, false).unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let ctx = ContextBuilder::new(Some(Arc::clone(&store))).build().await;
+
+        let rows = list_rows(&ctx, 10, true).await.unwrap();
+        let mut listed: Vec<(String, String)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    console::strip_ansi_codes(&row[0]).into_owned(),
+                    row[9].clone(),
+                )
+            })
+            .collect();
+        listed.sort();
+        let mut expected = [
+            (tagged.clone(), "baseline, nightly".to_string()),
+            (untagged.clone(), String::new()),
+        ];
+        expected.sort();
+        assert_eq!(listed, expected);
+
+        let host = StoreHost {
+            store,
+            registry: source::driver_registry(),
+            live: None,
+        };
+        let mut picked: Vec<(String, String)> = host
+            .list_rows()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.id, row.tags))
+            .collect();
+        picked.sort();
+        assert_eq!(picked, expected);
     }
 
     /// The scan view reads a stored scan through SQL the compiler

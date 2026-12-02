@@ -16,6 +16,8 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 - `gage session view` takes `-d, --dataset` to limit the list it picks a session
   from to the sessions of one dataset, in dataset member order. The option
   implies `--stored`
+- `gage scan list` and the scan picker of `gage scan view` show each scan's
+  tags in a `Tags` column, which replaces the unused `Label` column
 
 ### Fixes
 

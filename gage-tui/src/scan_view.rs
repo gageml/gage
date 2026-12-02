@@ -97,7 +97,8 @@ pub struct ScanPickRow {
     /// `completed`, `canceled`, `running`, or `incomplete`
     pub status: &'static str,
     pub duration: Option<Duration>,
-    pub label: String,
+    /// The scan's tag names, joined with `, `
+    pub tags: String,
     pub created_ms: i64,
 }
 
@@ -168,8 +169,6 @@ pub struct ScanSetup {
 #[derive(Debug, Clone, Default)]
 pub struct ScanModel {
     pub scan_id: String,
-    /// User-provided run label, shown beside the scan id.
-    pub label: Option<String>,
     pub tasks: Vec<TaskItem>,
     pub sessions: Vec<SessionItem>,
     pub notes: Vec<NoteItem>,
@@ -720,7 +719,7 @@ fn scan_picker(host: &dyn ScanHost, current: Option<&str>) -> io::Result<Picker>
                 Span::raw(row.notes.to_string()),
                 Span::raw(row.status),
                 Span::raw(row.duration.map(fmt_duration).unwrap_or_default()),
-                Span::raw(row.label),
+                Span::raw(row.tags),
                 Span::styled(picker::ago(row.created_ms), styles::Text::dim()),
             ],
             id: row.id,
@@ -734,7 +733,7 @@ fn scan_picker(host: &dyn ScanHost, current: Option<&str>) -> io::Result<Picker>
         PickColumn::right("Notes", 5),
         PickColumn::new("Status", 10),
         PickColumn::right("Duration", 8),
-        PickColumn::new("Label", 20),
+        PickColumn::new("Tags", 20),
         PickColumn::right("Created", 7),
     ];
     Ok(Picker::new("Open scan", columns, items, current))
@@ -3207,13 +3206,10 @@ fn draw_progress(frame: &mut Frame, area: Rect, state: &mut ViewState) {
             ),
             None => format!(" · {}/{} tasks run", model.progress, model.total),
         };
-        let mut spans = vec![Span::styled(model.scan_id.clone(), styles::Text::id())];
-        if let Some(label) = &model.label {
-            spans.push(Span::styled(" · ", styles::Text::dim()));
-            spans.push(Span::styled(label.clone(), styles::Text::id()));
-        }
-        spans.push(Span::styled(summary, styles::Text::dim()));
-        let line = Line::from(spans);
+        let line = Line::from(vec![
+            Span::styled(model.scan_id.clone(), styles::Text::id()),
+            Span::styled(summary, styles::Text::dim()),
+        ]);
         frame.render_widget(Paragraph::new(line), tasks);
     } else {
         let label = format!(
@@ -3222,12 +3218,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, state: &mut ViewState) {
             model.total,
             fmt_duration_live(state.started.elapsed())
         );
-        let mut id_spans = vec![Span::styled(model.scan_id.clone(), styles::Text::id())];
-        if let Some(label) = &model.label {
-            id_spans.push(Span::styled(" · ", styles::Text::dim()));
-            id_spans.push(Span::styled(label.clone(), styles::Text::id()));
-        }
-        let id_line = Line::from(id_spans);
+        let id_line = Line::from(Span::styled(model.scan_id.clone(), styles::Text::id()));
         let id_width = id_line.width() as u16;
         let [id_area, _gap, gauge_area] = Layout::horizontal([
             Constraint::Length(id_width),
@@ -3953,7 +3944,6 @@ mod tests {
     fn state_with_session_dialog(nav: SessionNav) -> ViewState {
         let model = ScanModel {
             scan_id: "scan1".into(),
-            label: None,
             tasks: Vec::new(),
             sessions: Vec::new(),
             notes: Vec::new(),
@@ -4009,7 +3999,6 @@ mod tests {
     fn progress_ratio_never_moves_backward() {
         let model = ScanModel {
             scan_id: "scan1".into(),
-            label: None,
             tasks: vec![TaskItem {
                 id: TaskId {
                     scanner: "s".into(),
@@ -4051,7 +4040,6 @@ mod tests {
         };
         let mut model = ScanModel {
             scan_id: "scan1".into(),
-            label: None,
             tasks: vec![TaskItem {
                 id: id.clone(),
                 state: TaskState::Running,
@@ -4131,7 +4119,6 @@ mod tests {
         let f = crate::session::tests::fixture();
         let model = ScanModel {
             scan_id: "scan1".into(),
-            label: None,
             tasks: Vec::new(),
             sessions: Vec::new(),
             notes: Vec::new(),
