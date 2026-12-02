@@ -107,6 +107,8 @@ fn the_read_commands_read_what_was_fetched_from_the_remote() {
 fn the_commands_that_write_refuse_a_stored_remote() {
     let root = tempfile::tempdir().unwrap();
     let home = home_with_fetched(root.path());
+    let before = refs(&home);
+    assert!(!before.is_empty());
 
     for args in [
         &["issue", "add", "--title", "x", "-y"][..],
@@ -144,6 +146,19 @@ fn the_commands_that_write_refuse_a_stored_remote() {
         assert!(out.contains(&expected), "gage {given:?}: {out}");
     }
 
-    let out = ok(&home, &["issue", "list"]);
-    assert!(out.contains("Our issue") && !out.contains("x"), "{out}");
+    assert_eq!(refs(&home), before, "a refused command wrote the store");
+}
+
+/// Every ref of the store under `home` with the commit it names. A
+/// command that writes the store changes a ref, so equal lists before
+/// and after a command show that it wrote nothing.
+fn refs(home: &Path) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(home.join("store.git"))
+        .args(["for-each-ref", "--format=%(refname) %(objectname)"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git for-each-ref");
+    String::from_utf8(output.stdout).unwrap()
 }
