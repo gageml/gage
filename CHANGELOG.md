@@ -6,14 +6,14 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 [Keep a Changelog]: https://keepachangelog.com/en/1.1.0/
 [semantic versioning]: https://semver.org/spec/v2.0.0.html
 
-## [unreleased]
+## [0.8.0]
 
 ### Breaking changes
 
-- A command that creates an object fails until the config file names a site:
-  the `site.name` setting. `gage init` writes it as `user@hostname` when the
-  file does not set it, so run `gage init` after upgrading. A command that
-  creates nothing runs without it
+- A command that creates an object fails until the config file names a site: the
+  `site.name` setting. `gage init` writes it as `user@hostname` when the file
+  does not set it, so run `gage init` after upgrading. A command that creates
+  nothing runs without it
 - `write_note` no longer converts a `DateTime` in a note's value or metadata to
   a string. A note's value and metadata now hold only `json::Null`, booleans,
   numbers, strings, lists, and objects, and a write that holds anything else
@@ -21,48 +21,46 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   `Duration`, `Some`, `None`, tuples, and `()`. Convert the value before the
   write: store a date with `to_rfc3339()`, store what is inside a `Some`, and
   store `json::Null` in place of `None`
-- `gage publish` runs without a coding agent and without a model. It stages
-  each selected session, applies the filters, and writes the published copy
-  after one confirmation. The interactive publish session is removed, and so
-  are `--batch`, `--description`, `--model`, `--segment`, and the harness
-  arguments after `--`. Every session is published under an ID derived from the
-  session and its filters, as `--batch` did. The derived ID no longer covers
-  segments, so a session that an earlier `--batch` run published is written
-  under a new ID
+- `gage publish` runs without a coding agent and without a model. It stages each
+  selected session, applies the filters, and writes the published copy after one
+  confirmation. The interactive publish session is removed, and so are
+  `--batch`, `--description`, `--model`, `--segment`, and the harness arguments
+  after `--`. Every session is published under an ID derived from the session
+  and its filters, as `--batch` did. The derived ID no longer covers segments,
+  so a session that an earlier `--batch` run published is written under a new ID
 - `gage publish` selects every session that its options match. `--limit`,
   `--sample`, and `--all` are removed, and `--project`, `--touches`, and
   `--since` no longer apply a window of 30 days
 - `gage publish` applies every filter unless `--filter` names the filters to
   apply. It used to fail without `--filter`
 - The publish filters that gave instructions to a model are removed: `secret`
-  and `language`, and the instructions of `pii` and `system`. `pii` and
-  `system` keep the removals that run without a model, at version 2.0.0 and
-  without the `prompt` param. A filter can no longer call `agent_redact`. A
-  share that requires `secret` or `language` accepts no new session until its
-  filters are edited with `gage share edit --filters`
+  and `language`, and the instructions of `pii` and `system`. `pii` and `system`
+  keep the removals that run without a model, at version 2.0.0 and without the
+  `prompt` param. A filter can no longer call `agent_redact`. A share that
+  requires `secret` or `language` accepts no new session until its filters are
+  edited with `gage share edit --filters`
 - Publish filter groups are removed. `gage publish` and `gage share add` no
   longer take `--group`, and `--list-filters` no longer shows a groups column.
   Name each filter with `--filter`, or with `--filters` for a share. A filter
   file that still declares `groups` loads, and the field is ignored
 - `gage publish init` and `gage publish candidate` are removed.
-  `gage publish --stage` stages sessions in place of `init`.
-  `gage publish edit` no longer takes `--title`, `--redact`, `--author`, or
-  `--yes`
+  `gage publish --stage` stages sessions in place of `init`. `gage publish edit`
+  no longer takes `--title`, `--redact`, `--author`, or `--yes`
 - The plugin no longer has the `publish` skill or the `gage:redact` agent
 - The scanner API level is 3. Gage still runs a scanner written for level 2
 - A remote has a role, which is `backup` or `mirror`, or it has no role.
-  `gage remote add` and `gage remote edit` take `--backup` and `--mirror`,
-  and `gage remote edit` takes `--no-backup` and `--no-mirror`.
+  `gage remote add` and `gage remote edit` take `--backup` and `--mirror`, and
+  `gage remote edit` takes `--no-backup` and `--no-mirror`.
   `gage remote edit --no-backup` is refused for a remote that is not a backup
-  remote. A remote that was added with `--backup` by an earlier version has
-  no role until it is given one: run `gage remote edit <NAME> --backup`, or
-  `gage backup` refuses it.
-  `gage remote list` shows a `Role` column in place of `Backup`
+  remote. A remote that was added with `--backup` by an earlier version has no
+  role until it is given one: run `gage remote edit <NAME> --backup`, or
+  `gage backup` refuses it. `gage remote list` shows a `Role` column in place of
+  `Backup`
 - A backup remote is used by `gage backup` and `gage restore` alone.
   `gage push`, `gage fetch`, `gage merge`, and `gage pull` refuse one with an
   error that names the command to use: `gage backup` to send the store and
-  `gage restore` to take back what the remote holds. A Git URL or path given
-  to a command has no role and is used as before
+  `gage restore` to take back what the remote holds. A Git URL or path given to
+  a command has no role and is used as before
 - A remote with a role records no objects to push or fetch. `--push` and
   `--fetch` are refused for it, and `gage remote edit --backup` and `--mirror`
   are refused for a remote that records them until they are cleared with
@@ -72,28 +70,27 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 
 ### Enhancements
 
-- A remote can be a mirror: this store's read-only copy of another site's
-  store, set with `gage remote add --mirror`. `gage fetch` fetches the
-  whole of a mirror on every run, and `gage merge` merges named objects from
-  it. `gage push` and `gage pull` refuse a mirror, and nothing is sent to it.
-  The `--stored-remote` options read what was fetched
+- A remote can be a mirror: this store's read-only copy of another site's store,
+  set with `gage remote add --mirror`. `gage fetch` fetches the whole of a
+  mirror on every run, and `gage merge` merges named objects from it.
+  `gage push` and `gage pull` refuse a mirror, and nothing is sent to it. The
+  `--stored-remote` options read what was fetched
 - `gage restore` takes back everything a backup remote holds: it fetches the
   whole remote and merges it into the store, with `--ours` or `--theirs` to
-  resolve conflicts. The remote is optional when the store has one backup
-  remote
+  resolve conflicts. The remote is optional when the store has one backup remote
 
 - `gage publish` without a session or a selection option asks for a project,
   with the project of the current directory selected, and publishes every
-  session of it. The prompt also offers every project. With `--yes` it takes
-  the project of the current directory
+  session of it. The prompt also offers every project. With `--yes` it takes the
+  project of the current directory
 - `gage publish --stage` stages each session as a pending publish and writes
   nothing to the store. `gage publish view` shows a pending publish,
   `gage publish apply` writes it, and a later `gage publish` without `--stage`
   stages each session again and writes it
 - `gage publish --no-filter` publishes sessions with no filter applied
 - `gage publish` reports the number of changes each filter made
-- The `drivers.<driver>.enabled` setting disables a driver when it is `false`.
-  A disabled driver reads no session source and runs no agent, `gage init` does
+- The `drivers.<driver>.enabled` setting disables a driver when it is `false`. A
+  disabled driver reads no session source and runs no agent, `gage init` does
   not set Gage up in its agent, and `gage status` and `gage native list` leave
   it out. Sessions of the driver that are already in the store are read as
   before
@@ -101,17 +98,16 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   setting that the user config takes. It used to take the `native` and `store`
   tables alone, and a command failed on any other. Each project config between
   the home directory and the current directory is applied over the user config,
-  the nearest last. A single value and a list replace the earlier one, and
-  named entries such as `native.<name>` and `drivers.<driver>.models.<size>`
-  join the earlier ones. `gage config list` and `gage config get` show the
-  result
+  the nearest last. A single value and a list replace the earlier one, and named
+  entries such as `native.<name>` and `drivers.<driver>.models.<size>` join the
+  earlier ones. `gage config list` and `gage config get` show the result
 - The user config takes `store.path`, as a path under the Gage home.
   `gage status` marks a store that the setting selected with `(store.path)`,
   which replaces `(project config)`
 - `gage backup` with no argument backs up to every backup remote. It used to
-  fail when more than one existed. It also takes several remotes or URLs. When
-  a remote fails, the rest are still backed up and the command exits with an
-  error that names each remote it did not complete
+  fail when more than one existed. It also takes several remotes or URLs. When a
+  remote fails, the rest are still backed up and the command exits with an error
+  that names each remote it did not complete
 - `gage backup --batch N` sends a backup in transfers of up to `N` objects and
   tags. When a remote rejects a transfer, the backup halves `N` and continues.
   The option is experimental. It is for a remote that rejects a backup of the
@@ -121,10 +117,10 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   It is for a remote that rejects a backup of the whole store in one transfer
 - Every object records the site that created it. A site is one Gage setup: one
   account's Gage on one machine. The name is the `site.name` setting, and it is
-  written to a `site` file of the object when the object is created. An edit,
-  a merge, and a delete keep it, so it says where an object was created
-  wherever the object is held. An object from an earlier release has no site.
-  The `session`, `note`, `issue`, `scan`, `dataset`, `attachment`, and `share`
+  written to a `site` file of the object when the object is created. An edit, a
+  merge, and a delete keep it, so it says where an object was created wherever
+  the object is held. An object from an earlier release has no site. The
+  `session`, `note`, `issue`, `scan`, `dataset`, `attachment`, and `share`
   tables have a `site` column, which is null where the object records no site
 
 ## [0.7.0]
@@ -153,21 +149,21 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 - `gage scan --list-scanners` is removed. Use `gage scanner list`
 - A scanner's name includes its namespace, as in `gage/general`. A scanner that
   was not installed is in the `local` namespace, as in `local/mine`. Scans,
-  notes, and the `scanner` column of `scan_task` and `scan_task_agent` record the
-  full name. `--scanner` and the config still accept the name alone
+  notes, and the `scanner` column of `scan_task` and `scan_task_agent` record
+  the full name. `--scanner` and the config still accept the name alone
 - Two installed scanners can have the same name in different namespaces. The
   name alone then selects neither, and Gage lists both full names
-- The scan object type is version 2, which stores each scanner under a
-  namespace directory. An earlier release of Gage cannot read a scan that this
-  release writes. This release reads scans of both versions
+- The scan object type is version 2, which stores each scanner under a namespace
+  directory. An earlier release of Gage cannot read a scan that this release
+  writes. This release reads scans of both versions
 - The `note_doc` table has the columns `scan_id`, `note_name`, `doc`, `scanner`,
   and `task`, and `written_by` is removed. Its rows come from the scans in the
   store and no longer from the scanners on the machine. A note name that no scan
   has declared has no row
 - `gage note show --doc` shows the doc that the note's own scan declared
-- The `library` field of `SCANNER` and the `required_by` field of a task are
-  no longer read. A scanner that set `library: true` now appears in listings.
-  Set `hidden: true` to keep it out of them
+- The `library` field of `SCANNER` and the `required_by` field of a task are no
+  longer read. A scanner that set `library: true` now appears in listings. Set
+  `hidden: true` to keep it out of them
 
 ### Enhancements
 
@@ -187,14 +183,14 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   refuses to install or run a scanner whose level it does not support, and says
   whether to upgrade Gage or the scanner
 - A scanner declares `requires`, the scanners installed with it
-- `gage init` installs the scanners that Gage publishes when none is
-  installed. `--no-scanners` leaves them out
-- A scan records the version of each scanner it ran. The `scan_task` table
-  holds it as `scanner_version`, which is null for a scan made before this
-- A project config names a store of the project's own: `path` in a `store`
-  table of `.gage/config.toml`, as a path under the project's `.gage` directory.
-  Commands run in the project use that store. `GAGE_STORE` takes precedence
-  over it
+- `gage init` installs the scanners that Gage publishes when none is installed.
+  `--no-scanners` leaves them out
+- A scan records the version of each scanner it ran. The `scan_task` table holds
+  it as `scanner_version`, which is null for a scan made before this
+- A project config names a store of the project's own: `path` in a `store` table
+  of `.gage/config.toml`, as a path under the project's `.gage` directory.
+  Commands run in the project use that store. `GAGE_STORE` takes precedence over
+  it
 - `gage status` marks a store that `GAGE_STORE` or a project config selected
 - `gage tag rename` gives a tag a new name
 - `gage dataset add -S, --stored` adds a dataset of sessions already in the
@@ -205,8 +201,8 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 
 - The model sizes of the Claude driver default to `haiku`, `sonnet`, and `opus`,
   which are the latest release of each family. They were `claude-haiku-4-5`,
-  `claude-sonnet-4-6`, and `claude-opus-4-8`. Set
-  `drivers.claude.models.small`, `medium`, or `large` to keep a fixed model
+  `claude-sonnet-4-6`, and `claude-opus-4-8`. Set `drivers.claude.models.small`,
+  `medium`, or `large` to keep a fixed model
 
 ## [0.6.0]
 
