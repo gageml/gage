@@ -116,6 +116,34 @@ mod tests {
         assert!(err.to_string().contains("nosuchfilter"), "{err}");
     }
 
+    /// An object has no order, so a template sorts one with `dictsort`.
+    #[test]
+    fn dictsort_orders_an_object_by_key_and_by_value() {
+        let counts = object(&[
+            ("write", rune::to_value(9u64).unwrap()),
+            ("read", rune::to_value(23u64).unwrap()),
+            ("delete", rune::to_value(1u64).unwrap()),
+        ]);
+        let context = object(&[("counts", rune::to_value(counts).unwrap())]);
+        let by_key = Template::compile(
+            "{% for k, v in counts | dictsort %}{{ k }} {{ v }};{% endfor %}".to_string(),
+        )
+        .unwrap();
+        let by_value = Template::compile(
+            "{% for k, v in counts | dictsort(by='value', reverse=true) %}{{ k }} {{ v }};{% endfor %}"
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            by_key.render(&context).unwrap(),
+            "delete 1;read 23;write 9;"
+        );
+        assert_eq!(
+            by_value.render(&context).unwrap(),
+            "read 23;write 9;delete 1;"
+        );
+    }
+
     #[test]
     fn built_in_filters_read_the_serialized_context() {
         let t = Template::compile(

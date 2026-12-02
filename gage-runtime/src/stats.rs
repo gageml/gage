@@ -1,13 +1,18 @@
-//! The `stats` module: descriptive statistics over an iterable of
-//! numbers. Every function accepts any Rune iterable (vector, object
-//! values, range, lazy iterator chain) whose items are integers or
-//! floats, mixed freely, and computes in `f64`. A non-number item is a
-//! VM error. The iterable is read, not taken, so the caller's value
-//! stays usable.
+//! The `stats` module: descriptive statistics over an iterable. Every
+//! function accepts any Rune iterable (vector, object values, range,
+//! lazy iterator chain). The iterable is read, not taken, so the
+//! caller's value stays usable.
+//!
+//! The numeric functions take items that are integers or floats, mixed
+//! freely, and compute in `f64`. A non-number item is a VM error.
+//!
+//! `frequencies` takes items that are labels: strings, integers, or
+//! booleans. Any other item is a VM error.
 
 use std::fmt;
 
-use rune::runtime::{Iterator, Value, VmError};
+use rune::alloc::String as RuneString;
+use rune::runtime::{Iterator, Object, Value, VmError};
 use rune::{ContextError, Module, TypeHash};
 
 pub(crate) fn module() -> Result<Module, ContextError> {
@@ -23,6 +28,7 @@ pub(crate) fn module() -> Result<Module, ContextError> {
     m.function("sample_variance", sample_variance).build()?;
     m.function("sample_stddev", sample_stddev).build()?;
     m.function("percentile", percentile).build()?;
+    m.function("frequencies", frequencies).build()?;
     Ok(m)
 }
 
@@ -99,6 +105,22 @@ fn percentile(values: Iterator, p: f64) -> Result<Option<f64>, VmError> {
     Ok(percentile_of(&mut xs, p))
 }
 
+/// The number of times each distinct item occurs, as an object from the
+/// item to its count. An integer or a boolean is keyed by its printed
+/// text, so `1` and `"1"` share a key. The object has no order.
+fn frequencies(mut values: Iterator) -> Result<Object, VmError> {
+    let mut counts = Object::new();
+    while let Some(value) = values.next()? {
+        let key = RuneString::try_from(to_label(&value)?)?;
+        let seen = match counts.get(key.as_str()) {
+            Some(count) => count.as_integer::<u64>()?,
+            None => 0,
+        };
+        counts.insert(key, rune::to_value(seen + 1)?)?;
+    }
+    Ok(counts)
+}
+
 fn mean_of(xs: &[f64]) -> Option<f64> {
     (!xs.is_empty()).then(|| xs.iter().sum::<f64>() / xs.len() as f64)
 }
@@ -150,6 +172,41 @@ fn to_f64(value: &Value) -> Result<f64, VmError> {
         Err(VmError::panic(ExpectedNumber {
             actual: value.type_info().to_string(),
         }))
+    }
+}
+
+/// The key `frequencies` counts a Rune value under.
+fn to_label(value: &Value) -> Result<String, VmError> {
+    if let Ok(s) = value.borrow_string_ref() {
+        return Ok(s.to_string());
+    }
+    let hash = value.type_hash();
+    if hash == i64::HASH {
+        Ok(value.as_signed().unwrap().to_string())
+    } else if hash == u64::HASH {
+        Ok(value.as_unsigned().unwrap().to_string())
+    } else if hash == bool::HASH {
+        Ok(value.as_bool().unwrap().to_string())
+    } else {
+        Err(VmError::panic(ExpectedLabel {
+            actual: value.type_info().to_string(),
+        }))
+    }
+}
+
+/// Raised when a value fed to `frequencies` is not a label.
+#[derive(Debug)]
+struct ExpectedLabel {
+    actual: String,
+}
+
+impl fmt::Display for ExpectedLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "expected a string, an integer, or a boolean, but found `{}`",
+            self.actual
+        )
     }
 }
 
@@ -341,6 +398,81 @@ mod tests {
         assert_eq!(
             u64_of("let v = [1, 2, 3]; stats::mean(v); stats::median(v); v.len()"),
             3
+        );
+    }
+
+    /// The counts of `expr`, sorted by key.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "takes the VM execution's return value; the test holds the only live handle"
+    )]
+    fn counts_of(expr: &str) -> Vec<(String, u64)> {
+        let counts = rune::from_value::<Object>(call(expr).unwrap()).unwrap();
+        let mut out: Vec<(String, u64)> = counts
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.as_integer::<u64>().unwrap()))
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn pairs(expected: &[(&str, u64)]) -> Vec<(String, u64)> {
+        expected.iter().map(|(k, n)| (k.to_string(), *n)).collect()
+    }
+
+    #[test]
+    fn frequencies_counts_each_distinct_string() {
+        assert_eq!(
+            counts_of(r#"stats::frequencies(["read", "write", "read", "read"])"#),
+            pairs(&[("read", 3), ("write", 1)])
+        );
+    }
+
+    #[test]
+    fn frequencies_of_nothing_is_empty() {
+        assert_eq!(counts_of("stats::frequencies([])"), pairs(&[]));
+    }
+
+    #[test]
+    fn frequencies_keys_integers_and_booleans_by_their_text() {
+        assert_eq!(
+            counts_of(r#"stats::frequencies([1, "1", true, false, true, 2])"#),
+            pairs(&[("1", 2), ("2", 1), ("false", 1), ("true", 2)])
+        );
+    }
+
+    #[test]
+    fn frequencies_reads_a_lazy_iterator() {
+        assert_eq!(
+            counts_of(
+                r#"stats::frequencies([Some("a"), None, Some("a")].iter().map(|v| v.unwrap_or("missing")))"#
+            ),
+            pairs(&[("a", 2), ("missing", 1)])
+        );
+    }
+
+    #[test]
+    fn frequencies_rejects_a_none_item() {
+        let error = call(r#"stats::frequencies([Some("a"), None])"#).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("expected a string, an integer, or a boolean"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn frequencies_rejects_a_float_item() {
+        let error = call("stats::frequencies([1.5])").unwrap_err();
+        assert!(error.to_string().contains("f64"), "{error}");
+    }
+
+    #[test]
+    fn frequencies_leaves_the_caller_values_readable() {
+        assert_eq!(
+            u64_of(r#"let v = ["a", "b"]; stats::frequencies(v); v.len()"#),
+            2
         );
     }
 

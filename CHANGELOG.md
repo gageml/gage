@@ -18,6 +18,10 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
   implies `--stored`
 - `gage scan list` and the scan picker of `gage scan view` show each scan's
   tags in a `Tags` column, which replaces the unused `Label` column
+- `stats::frequencies` counts how many times each distinct item of an iterable
+  occurs and returns an object from the item to its count. The items are
+  strings, integers, or booleans. The scanner API level is 4, and Gage still
+  runs a scanner written for level 2 or 3
 
 ### Fixes
 

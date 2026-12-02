@@ -1,4 +1,4 @@
-api 3
+api 4
 agent.rs: #[rune(constructor)] Assistant
 agent.rs: #[rune(constructor)] Other
 agent.rs: #[rune(constructor)] ParseError
@@ -806,6 +806,7 @@ scan.rs: m.ty::<SessionsNative>()?;
 scan.rs: m.ty::<SessionsQuery>()?;
 stats.rs: let mut m = Module::with_crate("stats")?;
 stats.rs: m.function("count", count).build()?;
+stats.rs: m.function("frequencies", frequencies).build()?;
 stats.rs: m.function("max", max).build()?;
 stats.rs: m.function("mean", mean).build()?;
 stats.rs: m.function("median", median).build()?;

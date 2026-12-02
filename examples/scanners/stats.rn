@@ -8,8 +8,13 @@ pub const SCANNER = #{
 
 pub async fn main() {
     let message_counts = [];
+    let message_types = [];
     for s in scan().sessions().await {
-        message_counts.push(s.messages().await.len());
+        let messages = s.messages().await;
+        message_counts.push(messages.len());
+        for m in messages {
+            message_types.push(m.type);
+        }
     }
     let sessions = stats::count(message_counts);
     let total = stats::sum(message_counts).to::<i64>();
@@ -47,4 +52,12 @@ pub async fn main() {
          message count p90:                        {p90}\n\
          "
     );
+
+    // An object has no order, so the types are sorted before printing.
+    let by_type = stats::frequencies(message_types);
+    let types = by_type.keys().collect::<Vec>();
+    types.sort();
+    for t in types {
+        println!("message count of type {t}: {}", by_type[t]);
+    }
 }
