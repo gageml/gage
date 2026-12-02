@@ -9,7 +9,9 @@ use gage_core::config::{Config, user_config_path};
 use gage_session::ModelSizes;
 
 use crate::error::CliError;
-use crate::source::{config_store_here, driver_models, driver_registry, project_native};
+use crate::source::{
+    backup_native_here, config_store_here, driver_models, driver_registry, project_native,
+};
 
 #[derive(Subcommand)]
 pub enum ConfigCommand {
@@ -74,12 +76,14 @@ fn get(name: &str) -> Result<(), CliError> {
 /// it to a TOML table so that every setting, set or defaulted, has a
 /// dotted name and a value. A native source that a project config
 /// sets with a relative path is shown under its project directory,
-/// and `store.path` is shown as the full path of the store.
+/// `store.path` is shown as the full path of the store, and
+/// `backup.native` is the list that applies to the store in use.
 fn load_effective(verb: &str) -> Result<Table, CliError> {
     let mut config = Config::load().with_context(|| format!("gage config {verb}"))?;
     for project in project_native().with_context(|| format!("gage config {verb}"))? {
         config.native.extend(project.sources);
     }
+    config.backup.native = backup_native_here().with_context(|| format!("gage config {verb}"))?;
     let mut table = match Value::try_from(&config).with_context(|| format!("gage config {verb}"))? {
         Value::Table(t) => t,
         _ => unreachable!("Config serializes to a TOML table"),

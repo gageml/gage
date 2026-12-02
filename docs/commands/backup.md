@@ -27,7 +27,7 @@ names each remote it did not complete.
 
 | Option                  | Description                                                        |
 | ----------------------- | ------------------------------------------------------------------ |
-| `-N, --native <SOURCE>`     | Add sessions from this source before the backup (repeatable). Replaces the configured `backup.native` list for this run. |
+| `-N, --native <SOURCE>`     | Add sessions from this source before the backup (repeatable). Replaces the `backup.native` list that applies to the store for this run. |
 | `-S, --stored`          | Back up stored sessions only. No source is read first.            |
 | `--force`               | Replace diverged objects and tags on each remote                   |
 | `--prune`               | Delete objects and tags that are only on a remote                  |
@@ -38,6 +38,14 @@ names each remote it did not complete.
 A source is `SCHEME:PATH` or a configured name, as described in
 [`gage session`](/commands/session). The sources read by default are the
 `backup.native` setting; see [`gage config`](/commands/config#settings).
+
+The `backup.native` list is read from the config file that names the store in
+use, or from a project config nearer the current directory. The user config
+names the store under the Gage home. A store that a project config names with
+`store.path` is therefore backed up without the sources that the user config
+lists, and a store that `GAGE_STORE` names is backed up with no sources. Such a
+backup sends the store as it is, as `--stored` does. See
+[Backup sources](/commands/config#backup-sources).
 
 A diverged object is one the remote holds with a history the store's copy does
 not continue, as every object is after a store is deleted and rebuilt from its

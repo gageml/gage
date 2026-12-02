@@ -9,7 +9,9 @@
 //!
 //! Every session in each configured source is added to the store
 //! first, so the backup covers what the sources hold as well as what
-//! the store already had. Then every object and tag ref goes. A
+//! the store already had. The configured sources are those of the
+//! config file that names the store, so a project's store does not
+//! take the sessions of the sources the user config lists. Then every object and tag ref goes. A
 //! configured remote must have the backup role, which is the user's
 //! standing statement that it may hold everything; the store's
 //! `pre-push` hook accepts the push on that role alone. A bare Git URL
@@ -50,7 +52,7 @@ use crate::cmd_session;
 use crate::dialog::{self, DialogError};
 use crate::error::CliError;
 use crate::human::count;
-use crate::source::SOURCE_HELP;
+use crate::source::{SOURCE_HELP, backup_native_here};
 
 /// Refs listed by name in the dialog before the rest is a count.
 const LIST_CAP: usize = 10;
@@ -71,13 +73,13 @@ pub struct BackupArgs {
 
     /// Add sessions from SOURCE before backup (repeatable)
     ///
-    /// Replaces the configured backup.native list for this run.
+    /// Replaces the backup.native list that applies to store for this run.
     #[arg(
         short = 'N',
         long,
         value_name = "SOURCE",
         long_help = format!("Add sessions from SOURCE before backup (repeatable)\n\n\
-Replaces the configured backup.native list for this run.\n\n{SOURCE_HELP}")
+Replaces the backup.native list that applies to store for this run.\n\n{SOURCE_HELP}")
     )]
     native: Vec<String>,
 
@@ -136,7 +138,7 @@ pub async fn main(args: BackupArgs) -> Result<(), CliError> {
     let sources: Vec<String> = if args.stored {
         Vec::new()
     } else if args.native.is_empty() {
-        config.backup.native.clone()
+        backup_native_here().context("gage backup")?
     } else {
         args.native.clone()
     };

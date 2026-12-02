@@ -97,3 +97,38 @@ fn a_project_store_outside_the_project_stops_the_command() {
     let (code, out) = run(home.path(), &project, &["native", "list"]);
     assert_eq!(code, 0, "{out}");
 }
+
+#[test]
+fn a_project_store_does_not_take_the_backup_sources_of_the_user_config() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(
+        home.path().join("config.toml"),
+        "[backup]\nnative = [\"claude\"]\n",
+    )
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let project = project(root.path(), "[store]\npath = \".gage/store.git\"\n");
+    let get = |cwd: &Path, gage_store: Option<&Path>| {
+        let (code, out) = run_with(
+            home.path(),
+            cwd,
+            gage_store,
+            &["config", "get", "backup.native"],
+        );
+        assert_eq!(code, 0, "{out}");
+        out.trim_end().to_string()
+    };
+
+    assert_eq!(get(root.path(), None), "[\"claude\"]");
+    assert_eq!(get(&project, None), "[]");
+    // No config file names a store that GAGE_STORE selects
+    assert_eq!(get(root.path(), Some(&root.path().join("named.git"))), "[]");
+
+    // The project lists the sources of its own store
+    fs::write(
+        project.join(".gage/config.toml"),
+        "[store]\npath = \".gage/store.git\"\n\n[backup]\nnative = [\"pi\"]\n",
+    )
+    .unwrap();
+    assert_eq!(get(&project.join("sub"), None), "[\"pi\"]");
+}

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, anyhow, bail};
 use gage_core::config::{
-    Config, ConfigLayer, ConfigStore, DriversConfig, config_layers, config_store,
+    Config, ConfigLayer, ConfigStore, DriversConfig, backup_native, config_layers, config_store,
     default_cache_root, display_user_config_path, project_layers,
 };
 use gage_core::path::shorten_home;
@@ -16,7 +16,7 @@ use gage_registry::driver::{
     DriverRegistry, set_default_driver, set_disabled_drivers, set_driver_models, set_native_names,
 };
 use gage_session::{Driver, ModelSizes, SkillSession, Source, SourceOptions, split_scheme};
-use gage_store::{Store, StoreError};
+use gage_store::{Store, StoreError, StoreOrigin};
 
 use crate::error::CliError;
 
@@ -115,6 +115,18 @@ fn set_in(layers: &[ConfigLayer], name: &str) -> String {
 pub fn config_store_here() -> anyhow::Result<Option<ConfigStore>> {
     let cwd = env::current_dir().context("reading the current directory")?;
     Ok(config_store(&cwd)?)
+}
+
+/// The sources whose sessions `gage backup` adds to the store in use
+/// before it sends the store: the `backup.native` list of the config
+/// file that names the store, or of a file nearer the current
+/// directory. No config file names a store that `GAGE_STORE` selects,
+/// so no list applies to it.
+pub fn backup_native_here() -> anyhow::Result<Vec<String>> {
+    if gage_store::store_origin() == StoreOrigin::Variable {
+        return Ok(Vec::new());
+    }
+    Ok(backup_native(&layers_here()?).to_vec())
 }
 
 /// The config files that apply in the current directory, outermost

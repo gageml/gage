@@ -4,12 +4,16 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 fn run(home: &Path, args: &[&str]) -> (i32, String) {
+    run_in(home, home, args)
+}
+
+fn run_in(home: &Path, cwd: &Path, args: &[&str]) -> (i32, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_gage"))
         .args(args)
         .env("GAGE_HOME", home)
         .env("USER", "tester")
         .env_remove("GAGE_STORE")
-        .current_dir(home)
+        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -20,11 +24,11 @@ fn run(home: &Path, args: &[&str]) -> (i32, String) {
     (output.status.code().unwrap(), text)
 }
 
-/// The object refs the repository at `home/<name>` holds.
-fn object_refs(home: &Path, name: &str) -> Vec<String> {
+/// The object refs the repository at `dir/<name>` holds.
+fn object_refs(dir: &Path, name: &str) -> Vec<String> {
     let output = Command::new("git")
         .arg("-C")
-        .arg(home.join(name))
+        .arg(dir.join(name))
         .args(["for-each-ref", "--format=%(refname)", "refs/gage/1/object"])
         .output()
         .unwrap();
@@ -219,4 +223,82 @@ fn batch_stops_when_the_smallest_batch_is_rejected() {
 
     let args = ["backup", "--batch", "2", "--one-batch", "2", "-y"];
     assert_ne!(run(home, &args).0, 0);
+}
+
+/// A bare repository at `dir/<name>`, added as the backup remote
+/// `name` of the store in use in `cwd`.
+fn add_backup_remote(home: &Path, cwd: &Path, dir: &Path, name: &str) {
+    let url = dir.join(name);
+    let status = Command::new("git")
+        .args(["init", "--quiet", "--bare"])
+        .arg(&url)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git init {name}");
+    let (code, out) = run_in(
+        home,
+        cwd,
+        &[
+            "remote",
+            "add",
+            name,
+            url.to_str().unwrap(),
+            "--backup",
+            "-y",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn a_backup_of_a_project_store_does_not_add_the_sources_of_the_user_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let home = dir.join("home");
+    let project = dir.join("project");
+    let sessions = dir.join("claude/projects/-w-proj");
+    for made in [&home, &project.join(".gage"), &sessions] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    std::fs::write(
+        sessions.join("11111111-2222-4333-8444-555555555555.jsonl"),
+        "{\"type\":\"user\",\"uuid\":\"aaaaaaaa-2222-4333-8444-555555555555\",\
+         \"parentUuid\":null,\"sessionId\":\"11111111-2222-4333-8444-555555555555\",\
+         \"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/w/proj\",\
+         \"message\":{\"role\":\"user\",\"content\":\"Hello\"}}\n",
+    )
+    .unwrap();
+    let source = format!("claude:{}", dir.join("claude").display());
+    std::fs::write(
+        home.join("config.toml"),
+        format!("[site]\nname = \"ada@engine\"\n\n[backup]\nnative = [\"{source}\"]\n"),
+    )
+    .unwrap();
+    let project_config = project.join(".gage/config.toml");
+    std::fs::write(&project_config, "[store]\npath = \".gage/store.git\"\n").unwrap();
+    assert_eq!(run_in(&home, &project, &["store", "init"]).0, 0);
+    add_backup_remote(&home, &project, &dir, "project-nas.git");
+
+    let (code, out) = run_in(&home, &project, &["backup", "-y"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("Sources"), "{out}");
+    assert!(object_refs(&dir, "project-nas.git").is_empty(), "{out}");
+
+    // The user's store is backed up with the user's sources
+    assert_eq!(run(&home, &["store", "init"]).0, 0);
+    add_backup_remote(&home, &home, &dir, "nas.git");
+    let (code, out) = run(&home, &["backup", "-y"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Added 1 session"), "{out}");
+    assert_eq!(object_refs(&dir, "nas.git").len(), 1, "{out}");
+
+    // A project that lists a source has it added to the project store
+    std::fs::write(
+        &project_config,
+        format!("[store]\npath = \".gage/store.git\"\n\n[backup]\nnative = [\"{source}\"]\n"),
+    )
+    .unwrap();
+    let (code, out) = run_in(&home, &project, &["backup", "-y"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(object_refs(&dir, "project-nas.git").len(), 1, "{out}");
 }

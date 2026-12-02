@@ -80,7 +80,7 @@ is created with default values before the editor opens.
 | `scanners.source`                | gage-scanners on GitHub | Git repository that [`gage scanner`](/commands/scanner) installs scanners from. The value is a URL or the path of a local repository. |
 | `issues.related_threshold`       | `0.2`          | Similarity score at or above which `gage issue show` lists an issue as related.                                                                                                         |
 | `storage.max_session_size`       | `"256MB"`      | Largest total content a single session may write to the store. Accepts a byte count or a `KB`, `MB`, or `GB` suffix. `--max-size` overrides it for one command.                         |
-| `backup.native`                  | `[]`           | Session sources whose sessions `gage backup` adds to the store before each backup. Each entry is `SCHEME:PATH`, a scheme alone, or a name set under `native`. `gage backup --native` replaces the list for one run. |
+| `backup.native`                  | `[]`           | Session sources whose sessions `gage backup` adds to the store before each backup. Each entry is `SCHEME:PATH`, a scheme alone, or a name set under `native`. `gage backup --native` replaces the list for one run. See [Backup sources](#backup-sources). |
 | `drivers.default`                | `"claude"`     | Driver that a scanner agent model with no scheme goes to, and driver whose default directory a command reads when it names no session source and `native.default` is not set. `gage init` writes it when the config file does not set it, and `gage init --default` replaces it. |
 | `drivers.<driver>.enabled`       | `true`         | Whether Gage uses a driver. See [Disabled drivers](#disabled-drivers).                                                                                                                  |
 | `drivers.<driver>.models.<size>` | driver default | Model that a driver uses for a model size. `<size>` is `small`, `medium`, or `large`. Scanner agents and `gage resolve` and `gage publish` sessions that name a size run on this model. |
@@ -268,6 +268,9 @@ kind of setting:
 A setting that no project config sets keeps the value of the user config, or
 its default.
 
+The `backup.native` list has one more rule, which
+[Backup sources](#backup-sources) describes.
+
 Each file is checked alone. A command fails when a file does not fit the
 settings, and the error names the file.
 
@@ -311,3 +314,32 @@ The store in use is, in order: the path in `GAGE_STORE` when that variable is
 set, the store of the nearest config file that sets `store.path`, and
 `~/.gage/store.git`. [`gage status`](/commands/status) prints the store in use
 and marks one that `GAGE_STORE` or `store.path` selected.
+
+#### Backup sources
+
+The `backup.native` list belongs to one store. [`gage backup`](/commands/backup)
+reads the list from the config file that names the store in use, or from a
+project config nearer the current directory. A config file further out than
+the one that names the store is not read for this setting.
+
+| Store in use                                    | `backup.native` that applies                                                             |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `~/.gage/store.git`, or the store the user config names | The list of the nearest config file that sets one, the user config included. |
+| The store a project config names with `store.path` | The list of that project config, or of a project config nearer the current directory. |
+| The store `GAGE_STORE` names                    | None. No config file names this store.                                                   |
+
+When no list applies, `gage backup` reads no source and sends the store as it
+is. The sessions of the sources that the user config lists are therefore not
+added to a project's store. A project that backs up sources of its own lists
+them in its own config file:
+
+```toml
+[store]
+path = ".gage/store.git"
+
+[backup]
+native = ["claude:sessions"]
+```
+
+`gage config list` and `gage config get backup.native` print the list that
+applies to the store in use.

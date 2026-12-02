@@ -8,6 +8,18 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 
 ## [Unreleased]
 
+### Breaking changes
+
+- `gage backup` reads the `backup.native` list only from the config file that
+  names the store in use, or from a project config nearer the current
+  directory. A store that a project config names with `store.path` no longer
+  takes the list of the user config, so a backup run in that project does not
+  add the sessions of the user's sources to the project's store. A store that
+  `GAGE_STORE` names has no list. A project that relied on the user's list sets
+  `backup.native` in its own config file. `gage config list` and
+  `gage config get backup.native` print the list that applies to the store in
+  use
+
 ### Enhancements
 
 - `gage session view` takes `-p, --project` to limit the list it picks a session

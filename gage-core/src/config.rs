@@ -392,6 +392,26 @@ fn store_path_under(gage_dir: &Path, written: &Path) -> Result<PathBuf, String> 
     Ok(gage_dir.join(parts.iter().skip(1).collect::<PathBuf>()))
 }
 
+/// The `backup.native` list that applies to the store `layers` name:
+/// the list of the nearest file that sets one, among the file that
+/// names the store and the files nearer than it. The user config
+/// names the store under the Gage home, so every file counts when no
+/// file sets `store.path`. A file further out than the one that names
+/// the store lists the sources of another store, and reading them
+/// would add that store's sessions to this one.
+pub fn backup_native(layers: &[ConfigLayer]) -> &[String] {
+    let names_store = layers
+        .iter()
+        .rposition(|layer| layer.config.store.path.is_some())
+        .unwrap_or(0);
+    layers
+        .iter()
+        .skip(names_store)
+        .rev()
+        .find(|layer| layer.sets("backup.native"))
+        .map_or(&[], |layer| layer.config.backup.native.as_slice())
+}
+
 /// Set `name` to `source` in the `[native]` table of the config file
 /// at `path`, which is a user config or a project config. The rest of
 /// the file's text stays as written, and a comment on the line of an
@@ -668,7 +688,8 @@ impl SiteConfig {
 pub struct BackupConfig {
     /// Sources whose sessions are added to the store before each
     /// backup. `gage backup --native` replaces the list for one run;
-    /// `--stored` skips it.
+    /// `--stored` skips it. [`backup_native`] gives the list that
+    /// applies to the store in use.
     #[serde(default)]
     pub native: Vec<String>,
 }
@@ -1020,9 +1041,9 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        Config, ConfigLayer, ConfigStore, DEFAULT_NATIVE, project_config_paths, project_layers,
-        remove_native_source, rename_backup_native, rename_native_source, set_native_source,
-        store_of,
+        Config, ConfigLayer, ConfigStore, DEFAULT_NATIVE, backup_native, project_config_paths,
+        project_layers, remove_native_source, rename_backup_native, rename_native_source,
+        set_native_source, store_of,
     };
     use serde_json as json;
 
@@ -1034,7 +1055,13 @@ mod tests {
     /// The config in effect given the text of each file, outermost
     /// first. The first is the user config.
     fn layered(dir: &Path, texts: &[&str]) -> Config {
-        let layers: Vec<ConfigLayer> = texts
+        Config::from_layers(&layers(dir, texts)).unwrap()
+    }
+
+    /// The config files with the given texts, outermost first. The
+    /// first is the user config.
+    fn layers(dir: &Path, texts: &[&str]) -> Vec<ConfigLayer> {
+        texts
             .iter()
             .enumerate()
             .map(|(depth, text)| {
@@ -1043,8 +1070,36 @@ mod tests {
                 fs::write(&path, text).unwrap();
                 ConfigLayer::read(&path, depth == 0).unwrap()
             })
-            .collect();
-        Config::from_layers(&layers).unwrap()
+            .collect()
+    }
+
+    #[test]
+    fn backup_native_is_read_from_the_file_that_names_the_store_and_nearer_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = "[backup]\nnative = [\"claude\"]\n";
+        let store = "[store]\npath = \".gage/store.git\"\n";
+        let listed = |texts: &[&str]| backup_native(&layers(dir.path(), texts)).to_vec();
+
+        // No file names a store, so the store is the user's
+        assert_eq!(listed(&[user]), ["claude"]);
+        assert_eq!(listed(&[user, ""]), ["claude"]);
+        assert_eq!(listed(&[user, "[backup]\nnative = [\"pi\"]\n"]), ["pi"]);
+
+        // A project names the store, so the user's list is not read
+        assert!(listed(&[user, store]).is_empty());
+        let store_with_list = format!("{store}\n[backup]\nnative = [\"pi\"]\n");
+        assert_eq!(listed(&[user, &store_with_list]), ["pi"]);
+        // A file nearer than the one that names the store counts, and
+        // one further out does not
+        assert_eq!(
+            listed(&[user, store, "[backup]\nnative = [\"codex\"]\n"]),
+            ["codex"]
+        );
+        assert!(listed(&[user, "[backup]\nnative = [\"pi\"]\n", store]).is_empty());
+
+        // The user config names its own store
+        let user_store = format!("{user}\n{store}");
+        assert_eq!(listed(&[&user_store, ""]), ["claude"]);
     }
 
     #[test]
