@@ -42,6 +42,9 @@ pub struct Backend {
     /// `session` table records them. Without one the picker lists
     /// every session.
     projects: Vec<String>,
+    /// The dataset whose members the session-open picker is limited
+    /// to, by id. Without one the picker lists every session.
+    dataset: Option<String>,
 }
 
 #[derive(Clone)]
@@ -151,6 +154,7 @@ impl Backend {
             },
             registry: Arc::new(DriverRegistry::builtin()),
             projects: Vec::new(),
+            dataset: None,
         }
     }
 
@@ -170,6 +174,7 @@ impl Backend {
             },
             registry: Arc::new(DriverRegistry::builtin()),
             projects: Vec::new(),
+            dataset: None,
         }
     }
 
@@ -178,6 +183,14 @@ impl Backend {
     /// session by id is not limited.
     pub fn with_projects(mut self, projects: Vec<String>) -> Self {
         self.projects = projects;
+        self
+    }
+
+    /// Limit the session-open picker to the member sessions of the
+    /// dataset `id`, in member order. Opening a session by id is not
+    /// limited. A native backend has no datasets and takes none.
+    pub fn with_dataset(mut self, id: impl Into<String>) -> Self {
+        self.dataset = Some(id.into());
         self
     }
 
@@ -601,24 +614,38 @@ impl Backend {
     /// One page of recent sessions, newest first, for the session-open
     /// picker: `limit` rows starting `offset` rows in. A backend
     /// limited to projects lists the sessions of those projects alone.
+    /// A backend limited to a dataset lists the dataset's members
+    /// alone, in member order, as `gage session list --dataset` does.
     pub async fn list_recent(
         &self,
         limit: usize,
         offset: usize,
     ) -> Result<Vec<SessionListItem>, Box<dyn Error>> {
-        let filter = if self.projects.is_empty() {
-            String::new()
-        } else {
+        let mut from = "session".to_string();
+        let mut predicates = Vec::new();
+        let mut order = "session.modified DESC";
+        if let Some(dataset) = &self.dataset {
+            from.push_str(" JOIN dataset_session m ON m.session_id = session.id");
+            predicates.push(format!("m.dataset_id = '{}'", sql_str(dataset)));
+            order = "m.session_num ASC";
+        }
+        if !self.projects.is_empty() {
             let literals: Vec<String> = self
                 .projects
                 .iter()
                 .map(|project| format!("'{}'", sql_str(project)))
                 .collect();
-            format!(" WHERE project IN ({})", literals.join(", "))
+            predicates.push(format!("session.project IN ({})", literals.join(", ")));
+        }
+        let filter = if predicates.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", predicates.join(" AND "))
         };
         let sql = format!(
-            "SELECT id, id_display, project, title, modified, driver \
-             FROM session{filter} ORDER BY modified DESC LIMIT {limit} OFFSET {offset}"
+            "SELECT session.id, session.id_display, session.project, session.title, \
+             session.modified, session.driver \
+             FROM {from}{filter} ORDER BY {order} LIMIT {limit} OFFSET {offset}"
         );
         let batches = self.ctx.sql(&sql).await?.collect().await?;
         let mut items = Vec::new();
@@ -784,6 +811,7 @@ impl NativeBackend {
             kind: Kind::Native { driver },
             registry: Arc::new(registry),
             projects: Vec::new(),
+            dataset: None,
         })
     }
 }

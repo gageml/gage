@@ -216,6 +216,15 @@ pub struct SessionViewArgs {
     #[arg(short = 'p', long, value_name = "PROJECT", allow_hyphen_values = true)]
     pub project: Option<String>,
 
+    /// Limit session list to dataset (ID or prefix)
+    ///
+    /// Dataset ID (or prefix). Implies --stored. The list the view
+    /// picks a session from shows the sessions of the dataset alone,
+    /// in dataset member order. A SESSION outside the dataset is
+    /// opened as given
+    #[arg(short, long, value_name = "DATASET")]
+    pub dataset: Option<String>,
+
     #[command(flatten)]
     pub view: ViewOptionArgs,
 }
@@ -1919,11 +1928,24 @@ pub async fn view(
     let (prefix, line, options) =
         view_target(command, "gage query", args.session.as_deref(), &args.view)?;
     // No session arg: the view opens with its session picker dialog.
-    let project = args.project.as_deref();
-    let result = if stored || stored_remote.is_some() {
-        view_stored(stored_remote.as_deref(), prefix, project, line, options).await
+    let limits = PickerLimits {
+        project: args.project.as_deref(),
+        dataset: args.dataset.as_deref(),
+    };
+    if limits.dataset.is_some() {
+        if source.is_some() {
+            return Err(CliError::message(format!(
+                "{command}: --native does not apply with --dataset; a dataset holds stored sessions"
+            )));
+        }
+        if stored {
+            eprintln!("warning: --stored is redundant with --dataset");
+        }
+    }
+    let result = if stored || stored_remote.is_some() || limits.dataset.is_some() {
+        view_stored(stored_remote.as_deref(), prefix, limits, line, options).await
     } else {
-        view_native(source.as_deref(), prefix, project, line, options).await
+        view_native(source.as_deref(), prefix, limits.project, line, options).await
     };
     result.map_err(|e| anyhow!("{command}: {e}").into())
 }
@@ -2012,12 +2034,40 @@ async fn limit_to_project(
     Ok(backend.with_projects(slugs))
 }
 
+/// What limits the sessions a view's picker lists: the `--project`
+/// and `--dataset` values, each as given.
+#[derive(Clone, Copy)]
+struct PickerLimits<'a> {
+    project: Option<&'a str>,
+    dataset: Option<&'a str>,
+}
+
+/// The backend over `store` with its picker limited by `limits`. A
+/// `--dataset` value naming no dataset is an error, as is a
+/// `--project` value naming no recorded project.
+async fn limited_stored(store: Store, limits: PickerLimits<'_>) -> Result<Backend, Box<dyn Error>> {
+    let dataset = match limits.dataset {
+        Some(prefix) => {
+            let dataset = DatasetStore::from(&store)
+                .get(prefix)
+                .map_err(|e| format!("--dataset {prefix}: {e}"))?;
+            Some(dataset.id)
+        }
+        None => None,
+    };
+    let mut backend = Backend::stored(store).await;
+    if let Some(id) = dataset {
+        backend = backend.with_dataset(id);
+    }
+    limit_to_project(backend, limits.project).await
+}
+
 /// View a session of the store, or with `remote` a session fetched
-/// from that remote. `project` limits the picker's sessions.
+/// from that remote. `limits` limits the picker's sessions.
 async fn view_stored(
     remote: Option<&str>,
     prefix: Option<&str>,
-    project: Option<&str>,
+    limits: PickerLimits<'_>,
     line: Option<u32>,
     options: ViewOptions,
 ) -> Result<(), Box<dyn Error>> {
@@ -2027,7 +2077,7 @@ async fn view_stored(
             Some(prefix) => Some(SessionStore::from(&store).get(prefix)?.id),
             None => None,
         };
-        let backend = limit_to_project(Backend::stored(store).await, project).await?;
+        let backend = limited_stored(store, limits).await?;
         Ok::<_, Box<dyn Error>>((backend, id))
     })
     .await?;
@@ -2674,8 +2724,19 @@ mod tests {
             else {
                 panic!("not a session view command");
             };
+            assert_eq!(args.dataset, None);
             (args.session, args.project)
         };
+        let cli = Cli::try_parse_from(["gage", "session", "view", "-d", "1abc", "-p", "proj"]);
+        let Command::Session {
+            command: SessionCommand::View(args),
+            ..
+        } = cli.unwrap().command
+        else {
+            panic!("not a session view command");
+        };
+        assert_eq!(args.dataset.as_deref(), Some("1abc"));
+        assert_eq!(args.project.as_deref(), Some("proj"));
         assert_eq!(view(&[]), (None, None));
         assert_eq!(view(&["-p", "-w-proj"]), (None, Some("-w-proj".into())));
         assert_eq!(
@@ -2720,6 +2781,84 @@ mod tests {
             panic!("an unknown project was accepted");
         };
         assert_eq!(err.to_string(), "no sessions for project 'nope'");
+    }
+
+    /// The view's picker is limited to the members of the dataset a
+    /// `--dataset` value names, in member order, and to the members
+    /// in a `--project` given with it. A value naming no dataset is
+    /// an error.
+    #[tokio::test]
+    async fn view_limits_its_backend_to_the_members_of_a_dataset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("store.git");
+        let cache = tmp.path().join("cache");
+        gage_store::set_site("tester@testhost").unwrap();
+        gage_store::init(&path).unwrap();
+        let store = Store::open_with_cache_root(&path, &cache).unwrap();
+        let claude = tmp.path().join("claude");
+        let add = |project, id, timestamp| add_stored_at(&store, &claude, project, id, timestamp);
+        add(
+            "-w-proj",
+            "11111111-2222-3333-4444-555555555555",
+            "2025-01-01T00:00:00Z",
+        );
+        add(
+            "-w-other",
+            "22222222-2222-3333-4444-555555555555",
+            "2025-01-02T00:00:00Z",
+        );
+        add(
+            "-w-proj",
+            "33333333-2222-3333-4444-555555555555",
+            "2025-01-03T00:00:00Z",
+        );
+        let open = || Store::open_with_cache_root(&path, &cache).unwrap();
+        let ids = |backend: Backend| async move {
+            let items = backend.list_recent(10, 0).await.unwrap();
+            items.into_iter().map(|item| item.id).collect::<Vec<_>>()
+        };
+        let none = PickerLimits {
+            project: None,
+            dataset: None,
+        };
+
+        // Newest first without a dataset
+        let newest_first = ids(limited_stored(open(), none).await.unwrap()).await;
+        assert_eq!(newest_first.len(), 3);
+        let (newest, middle, oldest) = (&newest_first[0], &newest_first[1], &newest_first[2]);
+
+        // The members are linked oldest first, and the newest session
+        // is not a member
+        let datasets = DatasetStore::from(&store);
+        let dataset = datasets.create().unwrap();
+        datasets
+            .sessions_link(&dataset, &[oldest.clone(), middle.clone()])
+            .unwrap();
+        drop(store);
+
+        let limits = PickerLimits {
+            dataset: Some(&dataset[..8]),
+            ..none
+        };
+        let members = ids(limited_stored(open(), limits).await.unwrap()).await;
+        assert_eq!(members, [oldest.clone(), middle.clone()]);
+        assert!(!members.contains(newest));
+
+        let limits = PickerLimits {
+            project: Some("-w-proj"),
+            ..limits
+        };
+        let members = ids(limited_stored(open(), limits).await.unwrap()).await;
+        assert_eq!(members, std::slice::from_ref(oldest));
+
+        let limits = PickerLimits {
+            dataset: Some("nope"),
+            ..none
+        };
+        let Err(err) = limited_stored(open(), limits).await else {
+            panic!("an unknown dataset was accepted");
+        };
+        assert!(err.to_string().starts_with("--dataset nope: "), "{err}");
     }
 
     #[test]

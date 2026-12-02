@@ -13,6 +13,9 @@ conventions in _[Keep a Changelog]_. Release versions use [semantic versioning].
 - `gage session view` takes `-p, --project` to limit the list it picks a session
   from to one project. The value is a directory or a project name as a listing
   shows it
+- `gage session view` takes `-d, --dataset` to limit the list it picks a session
+  from to the sessions of one dataset, in dataset member order. The option
+  implies `--stored`
 
 ### Fixes
 

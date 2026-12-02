@@ -179,8 +179,14 @@ the view opens with when you omit the ID, and the list the view shows when you
 open another session from it. `PROJECT` is a directory or a project name as a
 listing shows it. A `SESSION` of any project opens as given.
 
+`--dataset` limits the same list to the sessions of one dataset, in dataset
+member order. It implies `--stored`. With `--project`, the list shows the
+sessions of the dataset that are in the project. A `SESSION` outside the
+dataset opens as given.
+
 | Option                    | Description                                      |
 | ------------------------- | ------------------------------------------------ |
+| `-d, --dataset <DATASET>` | Limit session list to dataset (ID or prefix)     |
 | `-p, --project <PROJECT>` | Limit session list to project (path or name)     |
 | `-v, --options <OPTIONS>` | View options (comma-separated)                   |
 
